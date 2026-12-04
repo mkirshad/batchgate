@@ -114,6 +114,20 @@ summer (all grid false alarms are of this kind): learn from history that covers 
 rules that turn out to be seasonal. Order rules between unrelated columns (`delay <= distance`) are harmless noise;
 `--skip order` removes them.
 
+## Similar tools
+
+batchgate is not the first tool to learn data rules. Look at these first if they fit your stack better:
+
+| Tool | What it does | How batchgate differs |
+|---|---|---|
+| [Desbordante](https://github.com/Desbordante/desbordante-core) | A fast data profiler that discovers functional dependencies, denial constraints, algebraic constraints and more from a table. Its discovery is far broader than batchgate's. | A profiler rather than a gate: batchgate learns from a history of batches, freezes the rules and gives a pass or block for each new batch. |
+| [Deequ](https://github.com/awslabs/deequ) / [PyDeequ](https://github.com/awslabs/python-deequ) | Data quality checks on Spark, with constraint suggestion and metric anomaly detection over dataset versions. | batchgate runs on plain pandas without Spark, and its learned rules are row-level relations between columns (sums, lookups, order). |
+| [Databricks DQX](https://databrickslabs.github.io/dqx/) | Profiles data on Databricks and generates rule candidates such as not-null and allowed-values checks. | No Databricks needed; rules across columns. |
+| [Great Expectations](https://github.com/great-expectations/great_expectations), [Soda Core](https://github.com/sodadata/soda-core), [pandera](https://github.com/unionai-oss/pandera) | Mature validators where you declare the rules, including rules across columns. | batchgate finds the rules for you. A rule it finds can then be written into one of these tools. |
+
+If you already run one of these, batchgate can still be useful as a rule finder: `batchgate fit` then `batchgate show`
+lists rules worth declaring there.
+
 ## Related work
 
 batchgate combines known ideas; it does not claim a new method.
