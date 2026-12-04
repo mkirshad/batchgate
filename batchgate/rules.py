@@ -129,14 +129,14 @@ def _best_subset(X, ti, others, M):
     -> (share of rows where it holds, list of column indices). Ties go to the larger subset."""
     if len(X) == 0:
         return 0.0, []
-    if len(X) > 8000:
-        X = X[np.random.default_rng(0).choice(len(X), 8000, replace=False)]
+    if len(X) > 2000:                                     # a sample is enough here: every rule found is then
+        X = X[np.random.default_rng(0).choice(len(X), 2000, replace=False)]   # checked on all rows of every batch
     t, P = X[:, [ti]], X[:, others]
     tol = SUM_TOL + 1e-9 * np.abs(t)
     hold = np.empty(M.shape[1])
     for s in range(0, M.shape[1], 256):                   # in slices, to keep memory small
         hold[s:s + 256] = (np.abs(t - P @ M[:, s:s + 256]) <= tol).mean(axis=0)
-    j = max(range(M.shape[1]), key=lambda c: (round(float(hold[c]), 6), M[:, c].sum()))
+    j = int(np.lexsort((-np.arange(M.shape[1]), M.sum(axis=0), np.round(hold, 6)))[-1])
     return float(hold[j]), [others[i] for i in np.nonzero(M[:, j])[0]]
 
 
@@ -149,7 +149,7 @@ def sum_identities(pool, num, code, need=0.98, min_support=0.02):
     under min_support of the rows are left without a rule."""
     X = pool[num].fillna(0).to_numpy(dtype=np.float64)
     quick = X[np.random.default_rng(1).choice(len(X), min(len(X), 400), replace=False)]
-    out = []
+    out, groups = [], {}
     for ti, tgt in enumerate(num):
         others = [j for j in range(len(num)) if j != ti]
         if len(others) < 2:
@@ -177,18 +177,21 @@ def sum_identities(pool, num, code, need=0.98, min_support=0.02):
         for cols in splits:
             if len(cols) == 2 and best[0] >= 0.9:
                 break
-            keys = pool[list(cols)].astype("object").where(pool[list(cols)].notna(), None)
-            grp = keys.apply(tuple, axis=1)
-            share = grp.value_counts(normalize=True)
+            if cols not in groups:                        # group number of every row; -1 where a key is empty
+                groups[cols] = pool.groupby(list(cols), observed=True, sort=False).ngroup().to_numpy()
+            gid = groups[cols]
+            ids, counts = np.unique(gid[gid >= 0], return_counts=True)
             found, cover = [], 0.0
-            for g, sup in share.items():
-                if sup < min_support or any(v is None for v in g):
-                    continue
-                m = (grp == g).to_numpy()
+            for g, n in sorted(zip(ids, counts), key=lambda x: -x[1]):
+                sup = n / len(pool)
+                if sup < min_support:
+                    break
+                m = gid == g
                 h, p = _best_subset(X[m], ti, others, M)
                 if h >= need:
+                    key = pool.iloc[int(np.argmax(m))]
                     found.append(dict(type="sum", a=tgt, parts=[num[j] for j in p],
-                                      when={c: (v.item() if hasattr(v, "item") else v) for c, v in zip(cols, g)}))
+                                      when={c: (key[c].item() if hasattr(key[c], "item") else key[c]) for c in cols}))
                     cover += sup
             if cover > best[0] + 0.05:
                 best = (cover, found)
