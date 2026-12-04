@@ -8,7 +8,7 @@ version = "0.2.0"
 description = "Block bad data batches on broken rules, not on ordinary change"
 readme = "README.md"
 license = {text = "MIT"}
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = ["pandas>=1.5", "numpy>=1.23"]
 classifiers = ["Programming Language :: Python :: 3", "License :: OSI Approved :: MIT License",
                "Topic :: Database", "Intended Audience :: Developers"]
