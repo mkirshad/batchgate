@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,15 +7,28 @@ name = "batchgate"
 version = "0.2.0"
 description = "Block bad data batches on broken rules, not on ordinary change"
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "Muhammad Kashif Irshad"}]
 requires-python = ">=3.10"
 dependencies = ["pandas>=1.5", "numpy>=1.23"]
-classifiers = ["Programming Language :: Python :: 3", "License :: OSI Approved :: MIT License",
-               "Topic :: Database", "Intended Audience :: Developers"]
+keywords = ["data quality", "data validation", "data engineering", "data pipelines", "pandas", "anomaly detection"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Database",
+    "Topic :: Software Development :: Quality Assurance",
+]
 
 [project.optional-dependencies]
 parquet = ["pyarrow"]
 test = ["pytest"]
+
+[project.urls]
+Homepage = "https://github.com/mkirshad/batchgate"
+Issues = "https://github.com/mkirshad/batchgate/issues"
+Changelog = "https://github.com/mkirshad/batchgate/blob/main/CHANGELOG.md"
 
 [project.scripts]
 batchgate = "batchgate.cli:main"
