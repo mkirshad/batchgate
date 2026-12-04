@@ -144,6 +144,19 @@ def test_skip_and_drop(gate):
         Gate.fit(history(), skip=["nonsense"])
 
 
+def test_rules_only_never_blocks_on_drift_alone(gate, tmp_path):
+    few = batch(seed=307).iloc[:60]                    # 97% of the rows missing: drift only, no rule broken
+    assert check(gate, few).block
+    p = tmp_path / "rules.json"
+    gate.save(p)
+    g = Gate.load(p)
+    g.drift_block = None
+    v = check(g, few)
+    assert not v.block and v.drift_z > 8
+    g.save(p)
+    assert Gate.load(p).drift_block is None
+
+
 def test_history_without_days(gate):
     g = Gate.fit([df for _, df in history()], refs=REFS)
     assert not any("batch day" in r for r in g.describe())

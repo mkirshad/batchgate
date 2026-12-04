@@ -70,7 +70,8 @@ class Gate:
         refs:  {name: set of valid keys} for reference tables (optional).
         skip:  rule kinds to leave out, from batchgate.rules.KINDS (e.g. skip=["order"]).
         kinds: {column: "numeric" | "code" | "other"} to overrule how a column is read, e.g. a whole-number
-               quantity column that should take part in sums: kinds={"qty": "numeric"}."""
+               quantity column that should take part in sums: kinds={"qty": "numeric"}.
+        drift_block=None blocks on rules only (drift is still reported)."""
         hist = [(h if isinstance(h, tuple) else (None, h)) for h in history]
         if len(hist) < 5:
             raise ValueError("need at least 5 past batches to learn from, got %d" % len(hist))
@@ -139,7 +140,7 @@ class Gate:
             reasons.append("%d rule(s) clearly broken" % sum(b.level == "clear" for b in breaks))
         elif breaks and z > self.drift_warn:
             reasons.append("rule(s) slightly broken while drift is unusual")
-        if z > self.drift_block:
+        if self.drift_block is not None and z > self.drift_block:
             reasons.append("extreme drift (z %.1f on %s)" % (z, where))
         return Verdict(bool(reasons), reasons, sorted(breaks, key=lambda b: -b.rate), z, where)
 

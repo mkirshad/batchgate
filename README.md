@@ -1,15 +1,17 @@
 # batchgate
 
+[![tests](https://github.com/mkirshad/batchgate/actions/workflows/tests.yml/badge.svg)](https://github.com/mkirshad/batchgate/actions/workflows/tests.yml)
+
 **Block bad data batches on broken rules, not on ordinary change.**
 
 Daily data loads go wrong in quiet ways: a part of a total is dropped, codes fall outside the lookup table, a sign
-flips, yesterday's file is delivered again. Drift monitors catch some of this, but they also fire on every holiday,
-weekend and busy day, so teams learn to ignore them.
+flips, rows arrive twice, yesterday's file is delivered again. Drift monitors catch some of this, but they also fire
+on every holiday, weekend and busy day, so teams learn to ignore them.
 
 batchgate learns rules that held in **every** past batch (for example `total = net + tax + shipping`,
-`store in stores table`, `tax = 0 when exempt = 1`), freezes them, and blocks a new batch only when one of those
-rules breaks. Ordinary drift is logged; only extreme drift blocks on its own. Every alarm says which rule broke and on
-what share of rows.
+`store in stores table`, `tax = 0 when exempt = 1`, `each store has one region`), freezes them in a file, and blocks
+a new batch only when one of those rules breaks. Ordinary drift is logged; only extreme drift blocks on its own.
+Every alarm says which rule broke and on what share of rows.
 
 ```
 BLOCK: 1 rule(s) clearly broken
@@ -20,7 +22,7 @@ BLOCK: 1 rule(s) clearly broken
 ## Install
 
 ```bash
-pip install git+https://github.com/mkirshad/batchgate        # pandas + numpy; add [parquet] for .parquet files
+pip install git+https://github.com/mkirshad/batchgate        # pandas + numpy; add pyarrow for .parquet files
 ```
 
 ## Use
@@ -30,7 +32,8 @@ From the command line:
 ```bash
 # learn from history (one batch per day of a date column, or one file per batch)
 batchgate fit history.parquet --split-by order_date -o rules.json --ref stores=stores.csv:store_id
-batchgate show rules.json
+batchgate show rules.json          # numbered list of the rules
+batchgate drop rules.json 12       # remove a rule you do not want
 
 # check today's batch: exit code 1 = block, 0 = pass
 batchgate check today.csv -r rules.json --ref stores=stores.csv:store_id --day 2024-04-01
@@ -49,40 +52,65 @@ if verdict.block:
     raise RuntimeError(str(verdict))
 ```
 
+Use at least 5 past batches; 30 or more, covering the seasons you will check, is better. Learning takes a minute or
+two on tables with a few dozen columns and 100,000 rows per batch; checking a batch takes well under a second.
+
 ## Rules it looks for
 
 | Kind | Example |
 |---|---|
-| sum (also per group of a small code column) | `total = net + tax + shipping when vendor = 2` |
-| reference | `store in stores` |
-| domain | `payment_type in its 6 known values` |
-| order | `pickup_time <= dropoff_time`, `taxi_in <= elapsed_time` |
-| zero when | `tip = 0 when payment_type = 3` |
-| not null | `order_id never empty` |
-| batch day | `date(order_time) = batch day` |
+| `sum` (also per group of a small code column) | `total = net + tax + shipping when vendor = 2` |
+| `reference` | `store in stores` |
+| `domain` | `payment_type in its 6 known values` |
+| `order` | `pickup_time <= dropoff_time`, `taxi_in <= elapsed_time` |
+| `zero_when` | `tip = 0 when payment_type = 3` |
+| `not_null` | `order_id never empty` |
+| `batch_day` | `date(order_time) = batch day` |
+| `unique` | `order_id has no repeated values` |
+| `no_duplicate_rows` | `no fully duplicated rows` |
+| `determines` | `each store has one region` |
 
 A rule is kept only if it held in at least 98% of rows of every past batch; its tolerance is the worst rate seen in
 history. A batch is blocked if a rule breaks clearly (above 3x its tolerance and at least 1 point more), or slightly
-while drift is unusual, or if drift alone is extreme (z > 8). These thresholds are fixed, not tuned per dataset.
+while drift is unusual, or if drift alone is extreme (z > 8). It is also blocked if it is empty, if a column the rules
+read is missing, or if a column no longer holds its type (text where numbers were). These thresholds are fixed, not
+tuned per dataset.
+
+Controls:
+
+- `Gate.fit(..., skip=["order"])` or `batchgate fit --skip order,unique` leaves rule kinds out.
+- `gate.drop(12)` or `batchgate drop rules.json 12` removes single rules.
+- `Gate.fit(..., kinds={"qty": "numeric"})` or `--numeric qty,units` lets whole-number amount columns take part in
+  sum and order rules (whole numbers are read as codes or keys by default).
+- `Gate.fit(..., drift_block=None)` or `batchgate check --rules-only` never blocks on drift alone.
 
 ## How well it works
 
-Tested on three public datasets, January to March 2024 as history and every day of April to June 2024 as test, with
-12 kinds of fault injected into 30 test days at 10% and 100% of rows (720 bad batches, 91 clean per dataset).
+Three public datasets, January to March 2024 as history and every day of April to June 2024 as test, with 12 kinds of
+fault injected into 30 test days at 10% and 100% of rows (720 bad batches and 91 clean ones per dataset). Each cell
+is *false alarms on clean batches / faults caught*.
 
-| Dataset | batchgate: false alarms / faults caught | Drift monitor at usual setting (k=3) | Drift monitor tuned on the test itself |
-|---|---|---|---|
-| NYC yellow taxi trips | 8.8% / 78.6% | 75.8% / 90.3% | 2.2% / 31.1% |
-| US airline on-time flights | 0.0% / 78.1% | 54.9% / 78.6% | 0.0% / 37.5% |
-| US EIA-930 power grid (unseen while building) | 3.3% / 87.8% | 74.7% / 89.0% | 0.0% / 54.2% |
+| Dataset | batchgate 0.2 | batchgate 0.2, rules only | Drift monitor, usual setting (k=3) | Drift monitor, threshold picked on the test |
+|---|---|---|---|---|
+| NYC yellow taxi trips (about 122,000 rows a day) | 8.8% / 83.9% | 2.2% / 75.8% | 75.8% / 90.3% | 2.2% / 31.1% |
+| US airline on-time flights (about 20,000 a day) | 0.0% / 82.2% | 0.0% / 69.6% | 54.9% / 78.6% | 0.0% / 37.5% |
+| US EIA-930 power grid, hourly (about 1,500 a day) | 4.4% / 95.8% | 4.4% / 71.7% | 74.7% / 89.0% | 0.0% / 54.2% |
 
-The drift monitor here is a re-implementation in the style of Deequ's anomaly checks, not Deequ itself. The miner was
-improved after the taxi and airline runs; only the grid run is a clean test.
+How to read this honestly:
 
-**Where it is weak.** Faults that keep every rule true (a unit change on a column with no rule, missing or duplicated
-rows, a swapped code with no dependent column) are left to the drift log. Data whose rules are only nearly true (the
-grid's generation-by-fuel sum holds on 82% of rows) gives fewer rules. Rules learned in winter can break in summer:
-learn from history that covers the seasons you will check.
+- The drift monitor is a re-implementation in the style of Deequ's anomaly checks, not Deequ itself.
+- batchgate was built and improved on these three datasets. Version 0.1 was tested on the grid data before that data
+  had been looked at (3.3% / 87.8%); version 0.2 fixes and adds rules after seeing all three, so its numbers are not a
+  clean test. Expect less on your data.
+- On the taxi data 6 of the 8 false alarms come from the extreme-drift block (a few very large fares on a day), not
+  from rules. `--rules-only` avoids them at the cost of some recall.
+
+**Where it is weak.** Faults that keep every rule true are left to the drift log: a unit change on a column with no
+rule, rows that are simply missing, a column emptied that already had gaps. Data whose rules are only nearly true
+gives fewer rules (the grid's generation-by-fuel sum holds on 82% of rows). Rules learned in winter can break in
+summer (all grid false alarms are of this kind): learn from history that covers the seasons you will check, and drop
+rules that turn out to be seasonal. Order rules between unrelated columns (`delay <= distance`) are harmless noise;
+`--skip order` removes them.
 
 ## Related work
 
@@ -96,7 +124,8 @@ batchgate combines known ideas; it does not claim a new method.
   pipelines (column statistics rather than row rules).
 - Schelter et al. *Automating Large-Scale Data Quality Verification.* VLDB 2018 (Amazon Deequ). Breck et al. *Data
   Validation for Machine Learning.* MLSys 2019 (TensorFlow Data Validation).
-- Denial-constraint discovery (Hydra, PVLDB 2017; DCFinder, PVLDB 2019) for order rules mined from data.
+- Functional-dependency and denial-constraint discovery (TANE, 1999; Hydra, PVLDB 2017; DCFinder, PVLDB 2019) for
+  the lookup and order rules.
 - The framing, block on damage rather than on difference, comes from danger theory in artificial immune systems
   (Matzinger 1994; Aickelin and Cayzer 2002).
 

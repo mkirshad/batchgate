@@ -17,6 +17,7 @@ Added
 - `Gate.fit(skip=[...])` and `batchgate fit --skip` to leave rule kinds out; `Gate.drop()` and `batchgate drop`
   to remove single rules; `batchgate show` numbers the rules.
 - `Gate.fit(kinds={...})` and `batchgate fit --numeric` for whole-number amount columns.
+- `drift_block=None` and `batchgate check --rules-only`: never block on drift alone.
 - The command line reads plain date columns in CSV and JSON files as dates.
 - Tests run on pandas 1.5, 2 and 3.
 

@@ -4,7 +4,7 @@
   batchgate fit   all_history.parquet --split-by DATE_COLUMN -o rules.json [--skip order] [--numeric qty,units]
   batchgate show  rules.json
   batchgate drop  rules.json 4 7
-  batchgate check new.csv -r rules.json [--ref NAME=table.csv:COLUMN ...] [--day 2024-04-01]
+  batchgate check new.csv -r rules.json [--ref NAME=table.csv:COLUMN ...] [--day 2024-04-01] [--rules-only]
 
 `check` exits with 1 when the batch should be blocked, 0 when it passes (so it can stop a pipeline step).
 """
@@ -67,6 +67,7 @@ def main(argv=None):
     c.add_argument("-r", "--rules", required=True)
     c.add_argument("--day", help="the batch's day, enables the date-equals-batch-day rules")
     c.add_argument("--ref", action="append", help="reference table NAME=path:COLUMN")
+    c.add_argument("--rules-only", action="store_true", help="never block on drift alone, only on broken rules")
     s = sub.add_parser("show", help="list the rules in a rules file, numbered")
     s.add_argument("rules")
     d = sub.add_parser("drop", help="remove rules from a rules file by their number in `show`")
@@ -97,6 +98,8 @@ def main(argv=None):
         g.save(a.rules)
         return 0
     g = Gate.load(a.rules)
+    if a.rules_only:
+        g.drift_block = None
     v = g.check(read(a.file, dates=False), pd.Timestamp(a.day) if a.day else None, refs_from(a))
     print(v)
     return 1 if v.block else 0
