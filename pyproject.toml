@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "batchgate"
+version = "0.1.0"
+description = "Block bad data batches on broken rules, not on ordinary change"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.9"
+dependencies = ["pandas>=1.5", "numpy>=1.23"]
+classifiers = ["Programming Language :: Python :: 3", "License :: OSI Approved :: MIT License",
+               "Topic :: Database", "Intended Audience :: Developers"]
+
+[project.optional-dependencies]
+parquet = ["pyarrow"]
+test = ["pytest"]
+
+[project.scripts]
+batchgate = "batchgate.cli:main"
+
+[tool.setuptools]
+packages = ["batchgate"]
