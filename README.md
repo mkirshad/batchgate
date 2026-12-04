@@ -20,7 +20,7 @@ BLOCK: 1 rule(s) clearly broken
 ## Install
 
 ```bash
-pip install git+https://github.com/<owner>/batchgate        # pandas + numpy; add [parquet] for .parquet files
+pip install git+https://github.com/mkirshad/batchgate        # pandas + numpy; add [parquet] for .parquet files
 ```
 
 ## Use
