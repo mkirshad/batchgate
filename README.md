@@ -1,5 +1,6 @@
 # batchgate
 
+[![PyPI](https://img.shields.io/pypi/v/batchgate)](https://pypi.org/project/batchgate/)
 [![tests](https://github.com/mkirshad/batchgate/actions/workflows/tests.yml/badge.svg)](https://github.com/mkirshad/batchgate/actions/workflows/tests.yml)
 
 **Block bad data batches on broken rules, not on ordinary change.**
@@ -22,7 +23,8 @@ BLOCK: 1 rule(s) clearly broken
 ## Install
 
 ```bash
-pip install git+https://github.com/mkirshad/batchgate        # pandas + numpy; add pyarrow for .parquet files
+pip install batchgate              # needs pandas and numpy
+pip install "batchgate[parquet]"   # also reads .parquet files
 ```
 
 ## Use
