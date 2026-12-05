@@ -29,6 +29,7 @@ test = ["pytest"]
 Homepage = "https://github.com/mkirshad/batchgate"
 Issues = "https://github.com/mkirshad/batchgate/issues"
 Changelog = "https://github.com/mkirshad/batchgate/blob/main/CHANGELOG.md"
+Website = "https://IrshadOS.com/open-source/batchgate/"
 
 [project.scripts]
 batchgate = "batchgate.cli:main"

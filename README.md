@@ -5,6 +5,8 @@
 
 **Block bad data batches on broken rules, not on ordinary change.**
 
+Built by [IrshadOS](https://IrshadOS.com/) · project page: [IrshadOS.com/open-source/batchgate](https://IrshadOS.com/open-source/batchgate/)
+
 Daily data loads go wrong in quiet ways: a part of a total is dropped, codes fall outside the lookup table, a sign
 flips, rows arrive twice, yesterday's file is delivered again. Drift monitors catch some of this, but they also fire
 on every holiday, weekend and busy day, so teams learn to ignore them.
@@ -144,6 +146,12 @@ batchgate combines known ideas; it does not claim a new method.
   the lookup and order rules.
 - The framing, block on damage rather than on difference, comes from danger theory in artificial immune systems
   (Matzinger 1994; Aickelin and Cayzer 2002).
+
+## About
+
+batchgate is written and maintained by Muhammad Kashif Irshad at [IrshadOS](https://IrshadOS.com/), which builds data
+pipelines, AI integrations and SaaS. Project page with examples and results:
+https://IrshadOS.com/open-source/batchgate/
 
 ## License
 
