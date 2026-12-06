@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (not yet released)
+## 0.3.0 (2026-12-06)
 
 Added
 - Check `resend_hash`, on by default: blocks a batch whose rows, dates left out, were already delivered (yesterday's
