@@ -1,0 +1,212 @@
+"""Optional checks (round 2 candidates), each switched on by name: Gate.fit(history, add=[...]). All are off by
+default, so a gate fitted without them is exactly batchgate 0.2.0.
+
+  completeness_all  the drift log also watches completeness and distinct share of every other column, whatever its
+                    kind (0.2.0 watches only number and code columns, so a wide text column could be emptied unseen)
+  presence          each code value present in every past batch, with at least MIN_ROWS rows each time, keeps a share
+                    of rows near its past minimum: below a third of it is a clear break, below it a slight break.
+                    Plus the share of always-present values absent today, against a limit found by leaving out each
+                    past batch in turn
+  unit_signature    a number column, or one group of it, whose deciles q10..q90 all moved by one common factor close
+                    to a unit-conversion constant (never seen for that column or group in history): a clear break
+                    naming the constant. "Close" is the larger of 3% and the column's (or group's) own largest decile
+                    wobble in history; a column or group wobbling more than 25% is not watched
+  resend_hash       today's rows, dates left out, already seen in the previous batch or in one past batch: a clear
+                    break above a limit set from history
+
+Prior work these build on is credited in the README. Constants below were fixed on 6 Dec 2026, before any run.
+"""
+import numpy as np
+import pandas as pd
+
+from . import rules as R
+
+NAMES = ("completeness_all", "presence", "unit_signature", "resend_hash")
+
+MIN_ROWS = 20          # presence: a value is watched only if it had at least this many rows in every past batch
+QS = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+CONSTANTS = [10, 100, 1000, 2.54, 0.3048, 1.609344, 0.453592, 3.78541, 0.264172, 3.6, 60, 3600]
+FACTORS = sorted(set(CONSTANTS + [1.0 / c for c in CONSTANTS]))
+UNIT_TOL = 0.03        # unit_signature: smallest tolerance (deciles around one factor, the factor around a constant)
+UNIT_MAX_WOBBLE = 0.25 # unit_signature: a column or group whose deciles wobble more than this in history is not watched
+MIN_GROUP_ROWS = 30    # unit_signature: a group's deciles are compared only with at least this many values
+MAX_GROUP_VALUES = 300 # unit_signature: group columns are code columns with 2 to this many values
+SAMPLE = 1000          # resend_hash: row hashes kept per past batch
+
+
+def _key(v):
+    return R.norm_key(v)
+
+
+def _clear(r, h):
+    return r > max(3 * h, h + 0.01)
+
+
+# ---------------------------------------------------------------- presence
+def fit_presence(hist, codecols):
+    nb = len(hist)
+    counts = {}                                       # (col, key) -> list of (count, rows) per batch
+    for i, (_, df) in enumerate(hist):
+        n = len(df)
+        for c in codecols:
+            for k, cnt in df[c].value_counts(dropna=True).items():
+                counts.setdefault((c, _key(k)), [None] * nb)[i] = (int(cnt), n)
+    watch, always, loo = [], [], np.zeros(nb)
+    for (c, k), per in counts.items():
+        missing = [i for i, x in enumerate(per) if x is None]
+        if not missing:
+            always.append([c, k])
+            if min(x[0] for x in per) >= MIN_ROWS:
+                watch.append([c, k, min(x[0] / x[1] for x in per)])
+        elif len(missing) == 1:
+            loo[missing[0]] += 1                      # present in every other past batch, absent from this one
+    h = float(loo.max() / max(len(always), 1)) if nb else 0.0
+    return dict(watch=watch, always=always, absent_hist=h)
+
+
+def check_presence(st, df):
+    out, n = [], max(len(df), 1)
+    cols = {c for c, _, _ in st["watch"]} | {c for c, _ in st["always"]}
+    vc = {c: {_key(k): int(v) for k, v in df[c].value_counts(dropna=True).items()} for c in cols if c in df.columns}
+    for c, k, lo in st["watch"]:
+        if c not in vc:
+            continue
+        share = vc[c].get(k, 0) / n
+        lv = "clear" if share < lo / 3 else ("slight" if share < lo else None)
+        if lv:
+            out.append(("%s=%s keeps at least %.2f%% of rows (today %.2f%%)" % (c, k, 100 * lo, 100 * share),
+                        share, lo, lv, "floor"))
+    if st["always"]:
+        absent = [ck for ck in st["always"] if ck[0] in vc and ck[1] not in vc[ck[0]]]
+        r = len(absent) / len(st["always"])
+        lv = R.level(r, st["absent_hist"])
+        if lv:
+            names = ", ".join("%s=%s" % tuple(a) for a in absent[:5]) + (" ..." if len(absent) > 5 else "")
+            out.append(("always-present values absent: %d of %d (%s)" % (len(absent), len(st["always"]), names),
+                        r, st["absent_hist"], lv, "rate"))
+    return out
+
+
+# ---------------------------------------------------------------- unit_signature
+def _logratios(q, ref):
+    q, ref = np.asarray(q, dtype=float), np.asarray(ref, dtype=float)
+    ok = np.isfinite(q) & np.isfinite(ref) & (q > 0) & (ref > 0)
+    return np.log(q[ok] / ref[ok]) if ok.sum() >= 5 else None
+
+
+def _signature(q, ref, tau=np.log(1 + UNIT_TOL)):
+    """The conversion constant all deciles moved by, or None. tau: tolerance in log units."""
+    lr = _logratios(q, ref)
+    if lr is None:
+        return None
+    f = float(np.median(lr))
+    if not np.all(np.abs(lr - f) <= tau):
+        return None
+    for c in FACTORS:
+        if abs(f - np.log(c)) <= tau:
+            return c
+    return None
+
+
+def _calibrate(Q, ref):
+    """-> (tau, constants seen in history) for one column or group, or None if it wobbles too much to watch."""
+    wob = [np.abs(lr).max() for lr in (_logratios(q, ref) for q in Q) if lr is not None and len(lr)]
+    tau = max(np.log(1 + UNIT_TOL), max(wob) if wob else 0.0)
+    if tau > np.log(1 + UNIT_MAX_WOBBLE):
+        return None
+    return float(tau), sorted({s for s in (_signature(q, ref, tau) for q in Q) if s})
+
+
+def _group_deciles(df, g, nums):
+    """-> {(key, num): (count, [9 deciles])} for one group column."""
+    sub = df[[g] + nums]
+    cnt = sub.groupby(g, observed=True)[nums].count()
+    qs = sub.groupby(g, observed=True)[nums].quantile(QS)
+    out = {}
+    for k in cnt.index:
+        for c in nums:
+            n = int(cnt.at[k, c])
+            if n >= MIN_GROUP_ROWS:
+                out[(_key(k), c)] = (n, qs.xs(k, level=0)[c].to_numpy(dtype=float))
+    return out
+
+
+def fit_unit(hist, nums, groups):
+    whole = {}
+    for c in nums:
+        Q = np.array([df[c].quantile(QS).to_numpy(dtype=float) for _, df in hist])
+        ref = np.nanmedian(Q, axis=0)
+        cal = _calibrate(Q, ref)
+        if cal:
+            whole[c] = dict(ref=ref.tolist(), tau=cal[0], off=cal[1])
+    grp = []
+    for g in groups:
+        per = [_group_deciles(df, g, nums) for _, df in hist]
+        keys = set(per[0]).intersection(*per[1:]) if per else set()
+        for kc in sorted(keys):
+            Q = np.array([p[kc][1] for p in per])
+            ref = np.nanmedian(Q, axis=0)
+            cal = _calibrate(Q, ref)
+            if cal:
+                grp.append([g, kc[0], kc[1], ref.tolist(), cal[0], cal[1]])
+    return dict(whole=whole, groups=grp)
+
+
+def check_unit(st, df):
+    out = []
+    for c, w in st["whole"].items():
+        if c in df.columns and pd.api.types.is_numeric_dtype(df[c]):
+            s = _signature(df[c].quantile(QS).to_numpy(dtype=float), w["ref"], w["tau"])
+            if s and s not in w["off"]:
+                out.append(("%s scaled by %g (a unit change?)" % (c, s), 1.0, 0.0, "clear", "rule"))
+    by = {}
+    for g, k, c, ref, tau, off in st["groups"]:
+        by.setdefault(g, []).append((k, c, ref, tau, off))
+    for g, items in by.items():
+        nums = sorted({c for _, c, _, _, _ in items if c in df.columns and pd.api.types.is_numeric_dtype(df[c])})
+        if g not in df.columns or not nums:
+            continue
+        today = _group_deciles(df, g, nums)
+        for k, c, ref, tau, off in items:
+            if (k, c) in today:
+                s = _signature(today[(k, c)][1], ref, tau)
+                if s and s not in off:
+                    out.append(("%s scaled by %g where %s=%s (a unit change?)" % (c, s, g, k), 1.0, 0.0, "clear", "rule"))
+    return out
+
+
+# ---------------------------------------------------------------- resend_hash
+def _hashes(df, cols):
+    return np.unique(pd.util.hash_pandas_object(df[cols], index=False).to_numpy(dtype=np.uint64))
+
+
+def fit_resend(hist, cols):
+    H = [_hashes(df, cols) for _, df in hist]
+    rng = np.random.default_rng(0)
+    samples = [np.sort(h if len(h) <= SAMPLE else rng.choice(h, SAMPLE, replace=False)) for h in H]
+    worst = 0.0
+    for i, h in enumerate(H):
+        if i and len(h):
+            worst = max(worst, float(np.isin(h, H[i - 1]).mean()))
+        for j, s in enumerate(samples):
+            if j != i and len(s):
+                worst = max(worst, float(np.isin(s, h).mean()))
+    return dict(cols=list(cols), limit=worst, samples=[[int(x) for x in s] for s in samples])
+
+
+def check_resend(st, df, previous=None):
+    if any(c not in df.columns for c in st["cols"]) or not len(df):
+        return []
+    h = _hashes(df, st["cols"])
+    share, where = 0.0, ""
+    if previous is not None and len(previous) and all(c in previous.columns for c in st["cols"]):
+        share, where = float(np.isin(h, _hashes(previous, st["cols"])).mean()), "the previous batch"
+    for j, s in enumerate(st["samples"]):
+        if s:
+            x = float(np.isin(np.asarray(s, dtype=np.uint64), h).mean())
+            if x > share:
+                share, where = x, "past batch %d" % (j + 1)
+    if _clear(share, st["limit"]):
+        return [("%.0f%% of rows already seen in %s (dates left out)" % (100 * share, where),
+                 share, st["limit"], "clear", "rule")]
+    return []

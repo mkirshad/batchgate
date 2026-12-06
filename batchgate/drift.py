@@ -4,8 +4,12 @@ import pandas as pd
 from .rules import kinds
 
 
-def metrics(df, cols):
+def metrics(df, cols, extra=()):
     m = {"rows": float(len(df))}
+    for c in extra:                                  # completeness_all: any other column, whatever its kind
+        if c in df.columns:
+            m[c + ".complete"] = float(df[c].notna().mean()) if len(df) else 0.0
+            m[c + ".distinct_share"] = float(df[c].nunique() / len(df)) if len(df) else 0.0
     for c in cols:
         if c not in df.columns:                      # a lost column shows up as missing metrics
             continue
@@ -23,25 +27,43 @@ class DriftLog:
     z-score against the past batches (the style of Deequ's OnlineNormal check). Kept as a log and as a last-resort
     block for extreme changes; ordinary drift never blocks a batch on its own."""
 
-    def __init__(self, cols, mu, sd):
+    def __init__(self, cols, mu, sd, extra=()):
         self.cols, self.mu, self.sd = cols, pd.Series(mu, dtype=float), pd.Series(sd, dtype=float)
+        self.extra = list(extra)
 
     @classmethod
-    def fit(cls, hist):
-        cols = [c for c, k in kinds(hist[0][1]).items() if k in ("numeric", "code")]
-        H = pd.DataFrame([metrics(df, cols) for _, df in hist])
-        return cls(cols, H.mean(), H.std().replace(0, np.nan))
+    def fit(cls, hist, all_columns=False):
+        k = kinds(hist[0][1])
+        cols = [c for c, v in k.items() if v in ("numeric", "code")]
+        extra = [c for c in k if c not in cols] if all_columns else []
+        H = pd.DataFrame([metrics(df, cols, extra) for _, df in hist])
+        return cls(cols, H.mean(), H.std().replace(0, np.nan), extra)
 
     def to_dict(self):
-        return dict(cols=self.cols, mu={k: float(v) for k, v in self.mu.items()},
-                    sd={k: (None if pd.isna(v) else float(v)) for k, v in self.sd.items()})
+        d = dict(cols=self.cols, mu={k: float(v) for k, v in self.mu.items()},
+                 sd={k: (None if pd.isna(v) else float(v)) for k, v in self.sd.items()})
+        if self.extra:
+            d["extra"] = self.extra
+        return d
 
     @classmethod
     def from_dict(cls, d):
-        return cls(d["cols"], d["mu"], {k: (np.nan if v is None else v) for k, v in d["sd"].items()})
+        return cls(d["cols"], d["mu"], {k: (np.nan if v is None else v) for k, v in d["sd"].items()}, d.get("extra", ()))
+
+    def zscores(self, df):
+        z = ((pd.Series(metrics(df, self.cols, self.extra)) - self.mu) / self.sd).abs().replace([np.inf], np.nan).fillna(0)
+        return z.reindex(self.mu.index).fillna(1e6)       # a metric missing from the batch = an anomaly
 
     def score(self, df):
         """-> (max |z|, metric name)"""
-        z = ((pd.Series(metrics(df, self.cols)) - self.mu) / self.sd).abs().replace([np.inf], np.nan).fillna(0)
-        z = z.reindex(self.mu.index).fillna(1e6)          # a metric missing from the batch = an anomaly
+        z = self.zscores(df)
         return float(z.max()), str(z.idxmax())
+
+    def score_parts(self, df):
+        """-> {"base": (z, metric) over the 0.2.0 metrics, "completeness_all": (z, metric) over the added ones}"""
+        z = self.zscores(df)
+        add = [m for m in z.index if m.rsplit(".", 1)[0] in self.extra]
+        out = {"base": (float(z.drop(add).max()), str(z.drop(add).idxmax()))}
+        if add:
+            out["completeness_all"] = (float(z[add].max()), str(z[add].idxmax()))
+        return out
