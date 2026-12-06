@@ -6,7 +6,7 @@ from .rules import kinds
 
 def metrics(df, cols, extra=()):
     m = {"rows": float(len(df))}
-    for c in extra:                                  # completeness_all: any other column, whatever its kind
+    for c in extra:                                  # completeness_all: every other column, whatever its kind
         if c in df.columns:
             m[c + ".complete"] = float(df[c].notna().mean()) if len(df) else 0.0
     for c in cols:
@@ -31,8 +31,9 @@ class DriftLog:
         self.extra = list(extra)
 
     @classmethod
-    def fit(cls, hist, all_columns=False):
-        k = kinds(hist[0][1])
+    def fit(cls, hist, all_columns=False, k=None):
+        """k: column kinds; without it they are read from the first batch (as 0.2 did)."""
+        k = k or kinds(hist[0][1])
         cols = [c for c, v in k.items() if v in ("numeric", "code")]
         extra = [c for c in k if c not in cols] if all_columns else []
         H = pd.DataFrame([metrics(df, cols, extra) for _, df in hist])
@@ -59,7 +60,7 @@ class DriftLog:
         return float(z.max()), str(z.idxmax())
 
     def score_parts(self, df):
-        """-> {"base": (z, metric) over the 0.2.0 metrics, "completeness_all": (z, metric) over the added ones}"""
+        """-> {"base": (z, metric) over number and code columns, "completeness_all": (z, metric) over the rest}"""
         z = self.zscores(df)
         add = [m for m in z.index if m.rsplit(".", 1)[0] in self.extra]
         out = {"base": (float(z.drop(add).max()), str(z.drop(add).idxmax()))}

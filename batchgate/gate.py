@@ -8,8 +8,9 @@ Decision (thresholds fixed in advance, never tuned on the batches being checked)
   block  if the batch is empty, or a column the rules read is missing or no longer holds its type
   pass   otherwise; unusual drift alone is reported, not blocked
 
-Optional checks (off by default, see batchgate.added) add their own breaks, which count like any rule break, and
-completeness_all adds metrics to the drift log. Each break says which check raised it (Break.source).
+Checks beside the rules (see batchgate.added) add their own breaks, which count like any rule break, and
+completeness_all adds metrics to the drift log. completeness_all and resend_hash are on by default; presence and
+unit_signature are experimental and on only when asked for. Each break says which check raised it (Break.source).
 """
 import json
 import warnings
@@ -30,7 +31,7 @@ class Break:
     rate: float
     tolerance: float
     level: str              # "clear" or "slight" (or "note": reported, never blocks)
-    source: str = "rule"    # "rule" (0.2.0), or the optional check that raised it
+    source: str = "rule"    # "rule", or the check that raised it (batchgate.added.NAMES)
     floor: bool = False     # True when tolerance is a minimum share (presence), not a maximum rate
 
 
@@ -81,20 +82,23 @@ class Gate:
         """history: list of (day, DataFrame) or of DataFrames, one per past batch, oldest first. At least 5 batches;
         30 or more, covering the seasons you will check, is better.
         refs:  {name: set of valid keys} for reference tables (optional).
-        skip:  rule kinds to leave out, from batchgate.rules.KINDS (e.g. skip=["order"]).
+        skip:  rule kinds to leave out, from batchgate.rules.KINDS (e.g. skip=["order"]), and default checks to
+               leave out (skip=["resend_hash", "completeness_all"]).
         kinds: {column: "numeric" | "code" | "other"} to overrule how a column is read, e.g. a whole-number
                quantity column that should take part in sums: kinds={"qty": "numeric"}.
         drift_block=None blocks on rules only (drift is still reported).
-        add:   optional checks to switch on, from batchgate.added.NAMES (all off by default)."""
+        add:   experimental checks to switch on: "presence", "unit_signature" (see batchgate.added)."""
         hist = [(h if isinstance(h, tuple) else (None, h)) for h in history]
         if len(hist) < 5:
             raise ValueError("need at least 5 past batches to learn from, got %d" % len(hist))
-        bad = [s for s in skip if s not in R.KINDS]
+        bad = [s for s in skip if s not in R.KINDS and s not in A.NAMES]
         if bad:
-            raise ValueError("unknown rule kind(s) %s; choose from %s" % (bad, ", ".join(R.KINDS)))
+            raise ValueError("unknown rule kind(s) or check(s) %s; choose from %s" % (bad, ", ".join(R.KINDS + A.NAMES)))
         unknown = [a for a in add if a not in A.NAMES]
         if unknown:
             raise ValueError("unknown check(s) %s; choose from %s" % (unknown, ", ".join(A.NAMES)))
+        add = [a for a in A.NAMES if (a in A.DEFAULT or a in add) and a not in skip]
+        skip = tuple(s for s in skip if s in R.KINDS)
         refs = refs or {}
         if all(d is not None for d, _ in hist):
             rules = R.mine(hist, refs, skip, kinds)
@@ -103,7 +107,7 @@ class Gate:
             rules = R.mine(fake, refs, tuple(skip) + ("batch_day",), kinds)
         last = hist[-1][1]
         added = {}
-        k, pool = A.pooled_kinds(hist, kinds) if add else ({}, None)   # kinds from all of history, not one batch
+        k, pool = A.pooled_kinds(hist, kinds)                           # kinds from all of history, not one batch
         if "completeness_all" in add:
             added["completeness_all"] = {}
         if "presence" in add:
@@ -113,11 +117,14 @@ class Gate:
             groups = [c for c, v in k.items() if v == "code" and 2 <= pool[c].nunique() <= A.MAX_GROUP_VALUES]
             added["unit_signature"] = A.fit_unit(hist, nums, groups)
         if "resend_hash" in add:
-            if "time" not in k.values():
-                warnings.warn("resend_hash: no date column found in history (dates held as text?). A batch re-sent "
-                              "with rewritten dates will not be recognised; parse the dates first.", UserWarning, stacklevel=2)
-            added["resend_hash"] = A.fit_resend(hist, [c for c, v in k.items() if v != "time"])
-        return cls(rules, DriftLog.fit(hist, all_columns="completeness_all" in add), ref_names=refs.keys(),
+            as_text = A.text_dates(pool)
+            if as_text:
+                warnings.warn("resend_hash: %s hold dates as text. A batch re-sent with rewritten dates will not be "
+                              "recognised; parse these columns as dates first." % ", ".join(as_text), UserWarning, stacklevel=2)
+            st = A.fit_resend(hist, [c for c, v in k.items() if v != "time"])
+            if st:
+                added["resend_hash"] = st
+        return cls(rules, DriftLog.fit(hist, all_columns="completeness_all" in add, k=k), ref_names=refs.keys(),
                    schema={c: _cls(last[c]) for c in last.columns}, added=added, **kw)
 
     def drop(self, *numbers):

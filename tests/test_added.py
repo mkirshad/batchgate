@@ -1,5 +1,5 @@
-"""Round 2 candidate checks (off by default): completeness_all, presence, unit_signature, resend_hash.
-Written before the checks themselves (TEST-PLAN-ROUND-2.md)."""
+"""The checks beside the rules: completeness_all and resend_hash (on by default), presence and unit_signature
+(experimental, on when asked for)."""
 import numpy as np
 import pandas as pd
 import pytest
@@ -28,6 +28,11 @@ def whist():
 
 @pytest.fixture(scope="module")
 def base():
+    return Gate.fit(whist(), refs=REFS, skip=["completeness_all", "resend_hash"])     # rules and drift log only
+
+
+@pytest.fixture(scope="module")
+def default():
     return Gate.fit(whist(), refs=REFS)
 
 
@@ -40,8 +45,25 @@ def sources(v):
     return {b.source for b in v.breaks}
 
 
-def test_off_by_default_is_0_2_0(base):
-    assert base.added == {} and "added" not in base.to_dict()
+def test_default_has_the_two_proven_checks_and_they_can_be_skipped(base, default):
+    assert sorted(default.added) == ["completeness_all", "resend_hash"] and default.to_dict()["format"] == 3
+    assert base.added == {} and "added" not in base.to_dict() and base.to_dict()["format"] == 2
+    one = Gate.fit(whist(), refs=REFS, skip=["resend_hash", "order"])
+    assert sorted(one.added) == ["completeness_all"] and not [r for r in one.rules if r["type"] == "order"]
+
+
+def test_default_gate_catches_a_resend_and_an_emptied_text_column(default):
+    prev = wide("2024-02-09", seed=205)
+    again = prev.copy()
+    again["invoice_time"] = again["invoice_time"] + pd.Timedelta(days=1)
+    v = default.check(again, pd.Timestamp(DAY), REFS, previous=prev)
+    assert v.block and "resend_hash" in sources(v), str(v)
+    df = wide(seed=200)
+    df["note"] = None
+    v = check(default, df)
+    assert v.block and "note.complete" in v.drift_metric
+    for i in range(10):
+        assert not default.check(wide(seed=300 + i), pd.Timestamp(DAY), REFS, previous=wide(seed=299 + i)).block
 
 
 def test_unknown_switch_is_refused():
@@ -188,8 +210,71 @@ def test_unit_signature_names_the_nearest_constant():
 
 def test_resend_hash_warns_when_it_cannot_work():
     as_text = [(d, df.assign(invoice_time=df.invoice_time.astype(str))) for d, df in whist()]
-    with pytest.warns(UserWarning, match="no date column"):
-        Gate.fit(as_text, refs=REFS, add=["resend_hash"])
+    with pytest.warns(UserWarning, match="invoice_time hold dates as text"):
+        Gate.fit(as_text, refs=REFS)
     same = [(d, wide(d, seed=1)) for d in pd.date_range("2024-01-01", periods=6)]
-    with pytest.warns(UserWarning, match="cannot fire"):
-        Gate.fit(same, refs=REFS, add=["resend_hash"])
+    with pytest.warns(UserWarning, match="resend_hash is off for this data"):
+        g = Gate.fit(same, refs=REFS)
+    assert "resend_hash" not in g.added                  # nothing stored for a check that cannot fire
+
+
+def test_no_warning_on_ordinary_history(recwarn):
+    Gate.fit(whist(), refs=REFS)
+    assert not [w for w in recwarn if "resend_hash" in str(w.message)]
+
+
+def test_the_drift_log_reads_column_kinds_from_all_of_history():
+    h = whist()
+    tiny = h[0][1].head(12).copy()                       # in 12 rows the free-text note looks like a small code column
+    g = Gate.fit([(h[0][0], tiny)] + h[1:], refs=REFS)
+    assert "note" not in g.drift.cols and "note.complete" in g.drift.mu.index
+    assert "weight_kg.mean" in g.drift.mu.index
+
+
+def test_presence_lists_a_few_notes_and_counts_the_rest():
+    from batchgate.added import MAX_NOTES, check_presence
+    st = dict(watch=[["c", str(i), 0.05] for i in range(10)], always=[], absent_hist=0.0)
+    df = pd.DataFrame({"c": [str(i) for i in range(10)] * 40 + ["x"] * 600})    # each watched value: 4% of rows
+    out = check_presence(st, df)
+    assert [o[3] for o in out] == ["note"] * (MAX_NOTES + 1) and out[-1][0].startswith("%d more values" % (10 - MAX_NOTES))
+
+
+def test_row_hashes_are_stored_compactly(default, tmp_path):
+    from batchgate.added import SAMPLE, _pack, _unpack
+    h = np.array([0, 1, 2**63, 2**64 - 1], dtype=np.uint64)
+    assert (_unpack(_pack(h)) == h).all()
+    samples = default.added["resend_hash"]["samples"]
+    assert all(isinstance(x, str) and len(x) <= 16 * SAMPLE for x in samples)
+    default.save(tmp_path / "rules.json")
+    again = Gate.load(tmp_path / "rules.json")
+    old = whist()[12][1].copy()
+    old["invoice_time"] = pd.Timestamp(DAY) + (old["invoice_time"] - old["invoice_time"].dt.normalize())
+    assert again.check(old, pd.Timestamp(DAY), REFS).block
+
+
+def test_a_rules_file_from_0_2_still_loads(base, tmp_path):
+    base.save(tmp_path / "old.json")                     # format 2: no checks beside the rules
+    g = Gate.load(tmp_path / "old.json")
+    assert g.added == {} and not check(g, wide(seed=400)).block
+
+
+def test_cli_add_skip_and_previous(tmp_path, capsys):
+    from batchgate.cli import main
+    files = []
+    for i, d in enumerate(pd.date_range("2024-01-01", periods=8)):
+        f = tmp_path / ("h%d.csv" % i)
+        wide(d, seed=i).to_csv(f, index=False)
+        files.append(str(f))
+    ref = tmp_path / "stores.csv"
+    pd.DataFrame({"store_id": sorted(REFS["stores"])}).to_csv(ref, index=False)
+    rules = str(tmp_path / "rules.json")
+    assert main(["fit"] + files + ["-o", rules, "--ref", "stores=%s:store_id" % ref, "--add", "presence", "--skip", "order"]) == 0
+    assert sorted(Gate.load(rules).added) == ["completeness_all", "presence", "resend_hash"]
+    y, t = tmp_path / "yesterday.csv", tmp_path / "today.csv"
+    prev = wide("2024-02-09", seed=205)
+    prev.to_csv(y, index=False)
+    again = prev.copy()
+    again["invoice_time"] = again["invoice_time"] + pd.Timedelta(days=1)
+    again.to_csv(t, index=False)
+    code = main(["check", str(t), "-r", rules, "--ref", "stores=%s:store_id" % ref, "--previous", str(y)])
+    assert code == 1 and "already seen in the previous batch" in capsys.readouterr().out

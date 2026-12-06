@@ -1,28 +1,32 @@
-"""Optional checks (round 2 candidates), each switched on by name: Gate.fit(history, add=[...]). All are off by
-default, so a gate fitted without them is exactly batchgate 0.2.0.
+"""Checks beside the learned rules. Two are on by default; two are experimental and switched on by name.
 
-  completeness_all  the drift log also watches completeness of every other column, whatever its kind (0.2.0 watches
-                    only number and code columns, so a wide text column could be emptied unseen)
-  presence          each code value present in every past batch, with at least MIN_ROWS rows each time, keeps a share
-                    of rows near its past minimum: below a third of it is a clear break; below the minimum itself is
-                    only a note (never blocks: on real data a value just under its minimum is ordinary).
+On by default (leave one out with Gate.fit(..., skip=["resend_hash"])):
+
+  completeness_all  the drift log also watches completeness of every column it did not watch before (text, dates,
+                    keys), so a wide text column cannot be emptied unseen
+  resend_hash       today's rows, dates left out, already seen in the previous batch or in one past batch: a clear
+                    break above a limit set from history. Pass the batch accepted before this one as
+                    Gate.check(..., previous=...) to catch yesterday's file delivered again
+
+Experimental (off by default; Gate.fit(..., add=["presence"])). They helped on the datasets they were built on and
+have no result on unseen data yet:
+
+  presence          each code value present in every usual past batch, with at least MIN_ROWS rows in most of them,
+                    keeps a share of rows near its past minimum: below a third of it is a clear break; below the
+                    minimum itself is only a note (never blocks: on real data a value just under its minimum is
+                    ordinary), and at most MAX_NOTES notes are listed.
                     Plus the share of always-present values absent today, against a limit found by leaving out each
                     past batch in turn
   unit_signature    a number column, or one group of it, whose deciles q10..q90 all moved by one common factor close
                     to a unit-conversion constant (never seen for that column or group in history): a clear break
                     naming the constant. "Close" is the larger of 3% and the column's (or group's) own largest decile
-                    wobble in history; a column or group wobbling more than 25% is not watched
-  resend_hash       today's rows, dates left out, already seen in the previous batch or in one past batch: a clear
-                    break above a limit set from history
+                    wobble in history; a column or group wobbling more than 25% is not watched, so it is blind where
+                    values swing with the season
 
-Prior work these build on is credited in the README. Constants below were fixed on 6 Dec 2026, before any run.
-
-Changed after the round 2 review (6 Dec 2026): completeness_all no longer adds a distinct share (for a date that is
-constant in a batch it was 1 / rows); column kinds come from all of history, not one batch; presence and
-unit_signature learn from the usual batches only (SMALL_BATCH) and a value or group needs to qualify in most of them
-(MOST), not all, so one odd batch no longer blinds them; unit_signature names the nearest constant; resend_hash
-warns when it cannot work. unit_signature's tolerance stays the largest wobble in the usual batches: taking the 95th
-percentile was tried and gave false alarms on seasonal change (grid), so it was taken back.
+Prior work these build on is credited in the README. presence and unit_signature learn from the usual batches only
+(SMALL_BATCH) and a value or group needs to qualify in most of them (MOST), so one odd batch does not blind them.
+unit_signature's tolerance is the largest wobble in the usual batches: the 95th percentile was tried and gave false
+alarms on seasonal change.
 """
 import warnings
 
@@ -32,6 +36,8 @@ import pandas as pd
 from . import rules as R
 
 NAMES = ("completeness_all", "presence", "unit_signature", "resend_hash")
+DEFAULT = ("completeness_all", "resend_hash")      # on unless skipped
+EXPERIMENTAL = ("presence", "unit_signature")     # on only when asked for
 
 MIN_ROWS = 20          # presence: a value is watched only if it had at least this many rows in every past batch
 QS = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
@@ -44,6 +50,7 @@ MAX_GROUP_VALUES = 300 # unit_signature: group columns are code columns with 2 t
 SAMPLE = 1000          # resend_hash: row hashes kept per past batch
 SMALL_BATCH = 0.25     # presence, unit_signature: past batches under this share of the median size are not learned from
 MOST = 0.95            # presence, unit_signature: "most" of the usual batches
+MAX_NOTES = 3          # presence: notes listed per batch; the rest are counted in one line
 
 
 def pooled_kinds(hist, overrides=None):
@@ -91,7 +98,7 @@ def fit_presence(hist, codecols):
 
 
 def check_presence(st, df):
-    out, n = [], max(len(df), 1)
+    out, notes, n = [], [], max(len(df), 1)
     cols = {c for c, _, _ in st["watch"]} | {c for c, _ in st["always"]}
     vc = {c: {_key(k): int(v) for k, v in df[c].value_counts(dropna=True).items()} for c in cols if c in df.columns}
     for c, k, lo in st["watch"]:
@@ -100,8 +107,14 @@ def check_presence(st, df):
         share = vc[c].get(k, 0) / n
         lv = "clear" if share < lo / 3 else ("note" if share < lo else None)
         if lv:
-            out.append(("%s=%s keeps at least %.2f%% of rows (today %.2f%%)" % (c, k, 100 * lo, 100 * share),
-                        share, lo, lv, "floor"))
+            (out if lv == "clear" else notes).append(
+                ("%s=%s keeps at least %.2f%% of rows (today %.2f%%)" % (c, k, 100 * lo, 100 * share),
+                 share, lo, lv, "floor"))
+    notes.sort(key=lambda t: t[1] / t[2])             # the largest fall first
+    out += notes[:MAX_NOTES]
+    if len(notes) > MAX_NOTES:
+        out.append(("%d more values a little under their past minimum share" % (len(notes) - MAX_NOTES),
+                    0.0, 0.0, "note", "floor"))
     if st["always"]:
         absent = [ck for ck in st["always"] if ck[0] in vc and ck[1] not in vc[ck[0]]]
         r = len(absent) / len(st["always"])
@@ -209,6 +222,29 @@ def _hashes(df, cols):
     return np.unique(pd.util.hash_pandas_object(df[cols], index=False).to_numpy(dtype=np.uint64))
 
 
+def _pack(h):
+    """Row hashes as one hex string (16 characters each), so a rules file stays a few lines per past batch."""
+    return np.asarray(h, dtype=">u8").tobytes().hex()
+
+
+def _unpack(s):
+    return np.frombuffer(bytes.fromhex(s), dtype=">u8").astype(np.uint64)
+
+
+def text_dates(df):
+    """Text columns that plainly hold dates (2024-04-01, 04/01/2024 10:00 ...): resend_hash cannot leave these out."""
+    out = []
+    for c in df.columns:
+        if R.is_text(df[c]):
+            s = df[c].dropna().astype(str).head(200)
+            if len(s) and (s.str.len() >= 8).all() and s.str.contains(r"\d[-/]\d").all():
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    if pd.to_datetime(s, errors="coerce").notna().mean() >= 0.95:
+                        out.append(c)
+    return out
+
+
 def fit_resend(hist, cols):
     H = [_hashes(df, cols) for _, df in hist]
     rng = np.random.default_rng(0)
@@ -221,9 +257,11 @@ def fit_resend(hist, cols):
             if j != i and len(s):
                 worst = max(worst, float(np.isin(s, h).mean()))
     if 3 * worst >= 1:
-        warnings.warn("resend_hash cannot fire: up to %.0f%% of a batch's rows (dates left out) already repeat between "
-                      "past batches" % (100 * worst), UserWarning, stacklevel=3)
-    return dict(cols=list(cols), limit=worst, samples=[[int(x) for x in s] for s in samples])
+        warnings.warn("resend_hash is off for this data: up to %.0f%% of a batch's rows (dates left out) already "
+                      "repeat between past batches, so a re-sent batch cannot be told apart" % (100 * worst),
+                      UserWarning, stacklevel=3)
+        return None
+    return dict(cols=list(cols), limit=worst, samples=[_pack(s) for s in samples])
 
 
 def check_resend(st, df, previous=None):
@@ -234,8 +272,8 @@ def check_resend(st, df, previous=None):
     if previous is not None and len(previous) and all(c in previous.columns for c in st["cols"]):
         share, where = float(np.isin(h, _hashes(previous, st["cols"])).mean()), "the previous batch"
     for j, s in enumerate(st["samples"]):
-        if s:
-            x = float(np.isin(np.asarray(s, dtype=np.uint64), h).mean())
+        if len(s):
+            x = float(np.isin(_unpack(s) if isinstance(s, str) else np.asarray(s, dtype=np.uint64), h).mean())
             if x > share:
                 share, where = x, "past batch %d" % (j + 1)
     if _clear(share, st["limit"]):
