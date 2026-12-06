@@ -20,8 +20,9 @@ Prior work these build on is credited in the README. Constants below were fixed 
 Changed after the round 2 review (6 Dec 2026): completeness_all no longer adds a distinct share (for a date that is
 constant in a batch it was 1 / rows); column kinds come from all of history, not one batch; presence and
 unit_signature learn from the usual batches only (SMALL_BATCH) and a value or group needs to qualify in most of them
-(MOST), not all, with wobble taken at the 95th percentile, so one odd batch no longer blinds them; unit_signature
-names the nearest constant; resend_hash warns when it cannot work.
+(MOST), not all, so one odd batch no longer blinds them; unit_signature names the nearest constant; resend_hash
+warns when it cannot work. unit_signature's tolerance stays the largest wobble in the usual batches: taking the 95th
+percentile was tried and gave false alarms on seasonal change (grid), so it was taken back.
 """
 import warnings
 
@@ -134,7 +135,9 @@ def _signature(q, ref, tau=np.log(1 + UNIT_TOL)):
 def _calibrate(Q, ref):
     """-> (tau, constants seen in history) for one column or group, or None if it wobbles too much to watch."""
     wob = [np.abs(lr).max() for lr in (_logratios(q, ref) for q in Q) if lr is not None and len(lr)]
-    tau = max(np.log(1 + UNIT_TOL), float(np.quantile(wob, MOST)) if wob else 0.0)   # most batches, not the worst
+    # the WORST batch, not most: with the 95th percentile, groups that swing with the season were watched with a
+    # wide tolerance and a summer rise of 1.6 times was named a unit change (grid, 15 false alarms, 6 Dec re-run)
+    tau = max(np.log(1 + UNIT_TOL), max(wob) if wob else 0.0)
     if tau > np.log(1 + UNIT_MAX_WOBBLE):
         return None
     return float(tau), sorted({s for s in (_signature(q, ref, tau) for q in Q) if s})
