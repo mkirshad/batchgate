@@ -72,12 +72,13 @@ def test_presence_catches_a_dropped_group(base, full):
     assert any("channel=web" in b.rule and b.level == "clear" for b in v.breaks), str(v)
 
 
-def test_presence_thinned_group_is_a_slight_break(full):
+def test_presence_thinned_group_is_only_a_note(full):
     df = wide(seed=202)
     web = df.index[df.channel == "web"]
     df = df.drop(web[: int(0.5 * len(web))]).reset_index(drop=True)
     v = check(full, df)
-    assert any("channel=web" in b.rule and b.level == "slight" for b in v.breaks), str(v)
+    assert any("channel=web" in b.rule and b.level == "note" for b in v.breaks), str(v)
+    assert not any(b.source == "presence" and b.level in ("clear", "slight") for b in v.breaks)
 
 
 def test_unit_signature_names_the_constant(full):

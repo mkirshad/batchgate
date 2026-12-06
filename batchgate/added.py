@@ -4,7 +4,8 @@ default, so a gate fitted without them is exactly batchgate 0.2.0.
   completeness_all  the drift log also watches completeness and distinct share of every other column, whatever its
                     kind (0.2.0 watches only number and code columns, so a wide text column could be emptied unseen)
   presence          each code value present in every past batch, with at least MIN_ROWS rows each time, keeps a share
-                    of rows near its past minimum: below a third of it is a clear break, below it a slight break.
+                    of rows near its past minimum: below a third of it is a clear break; below the minimum itself is
+                    only a note (never blocks: on real data a value just under its minimum is ordinary).
                     Plus the share of always-present values absent today, against a limit found by leaving out each
                     past batch in turn
   unit_signature    a number column, or one group of it, whose deciles q10..q90 all moved by one common factor close
@@ -72,7 +73,7 @@ def check_presence(st, df):
         if c not in vc:
             continue
         share = vc[c].get(k, 0) / n
-        lv = "clear" if share < lo / 3 else ("slight" if share < lo else None)
+        lv = "clear" if share < lo / 3 else ("note" if share < lo else None)
         if lv:
             out.append(("%s=%s keeps at least %.2f%% of rows (today %.2f%%)" % (c, k, 100 * lo, 100 * share),
                         share, lo, lv, "floor"))

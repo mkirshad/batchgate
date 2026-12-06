@@ -28,7 +28,7 @@ class Break:
     rule: str
     rate: float
     tolerance: float
-    level: str              # "clear" or "slight"
+    level: str              # "clear" or "slight" (or "note": reported, never blocks)
     source: str = "rule"    # "rule" (0.2.0), or the optional check that raised it
     floor: bool = False     # True when tolerance is a minimum share (presence), not a maximum rate
 
@@ -176,7 +176,7 @@ class Gate:
         reasons = []
         if any(b.level == "clear" for b in breaks):
             reasons.append("%d rule(s) clearly broken" % sum(b.level == "clear" for b in breaks))
-        elif breaks and z > self.drift_warn:
+        elif any(b.level == "slight" for b in breaks) and z > self.drift_warn:
             reasons.append("rule(s) slightly broken while drift is unusual")
         if self.drift_block is not None and z > self.drift_block:
             reasons.append("extreme drift (z %.1f on %s)" % (z, where))
