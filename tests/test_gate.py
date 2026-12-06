@@ -205,3 +205,52 @@ def test_cli(tmp_path, capsys):
     assert "  1  total = net + tax + shipping" in shown
     assert main(["drop", rules, "1"]) == 0
     assert "total =" not in "\n".join(Gate.load(rules).describe())
+
+
+def test_cli_info_shows_versions_and_counts_but_no_names_or_values(gate, tmp_path, capsys):
+    import batchgate
+    assert main(["info"]) == 0
+    out = capsys.readouterr().out
+    assert "batchgate %s" % batchgate.__version__ in out and "pandas %s" % pd.__version__ in out
+    rules = str(tmp_path / "r.json")
+    gate.save(rules)
+    assert main(["info", rules]) == 0
+    out = capsys.readouterr().out
+    assert "%d rules" % len(gate.rules) in out and "checks stored: completeness_all, resend_hash" in out
+    import re
+    for name in batch(DAY).columns:                       # a column name as a whole word must not appear
+        assert not re.search(r"(?<![A-Za-z_])%s(?![A-Za-z_])" % re.escape(name), out), name
+
+
+def test_cli_exits_with_2_when_it_cannot_do_its_work(gate, tmp_path, capsys, monkeypatch):
+    rules = str(tmp_path / "r.json")
+    gate.save(rules)
+    good = tmp_path / "good.csv"
+    batch("2024-02-01", n=300, seed=99).to_csv(good, index=False)
+    assert main(["check", str(tmp_path / "missing.csv"), "-r", rules]) == 2            # no such file
+    assert main(["fit", str(good), "-o", str(tmp_path / "x.json")]) == 2              # too few past batches
+    assert main(["fit", str(good), "--split-by", "no_such_column", "-o", str(tmp_path / "x.json")]) == 2
+    assert main(["drop", rules, "999"]) == 2                                          # no such rule
+    err = capsys.readouterr().err
+    assert "need at least 5 past batches" in err and "no rule number 999" in err and "may be a bug" not in err
+
+    def broken(*a, **k):
+        raise RuntimeError("something nobody planned for")
+    monkeypatch.setattr(Gate, "check", broken)
+    assert main(["check", str(good), "-r", rules, "--ref", "stores=%s:id" % _stores(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert "something nobody planned for" in err and "github.com/mkirshad/batchgate/issues" in err and "batchgate info" in err
+
+
+def _stores(tmp_path):
+    pd.DataFrame({"id": STORES}).to_csv(tmp_path / "stores.csv", index=False)
+    return tmp_path / "stores.csv"
+
+
+def test_drop_refuses_a_number_that_is_not_a_rule(gate):
+    import copy
+    g = copy.deepcopy(gate)
+    for n in (0, len(g.rules) + 1):
+        with pytest.raises(ValueError):
+            g.drop(n)
+    assert len(g.rules) == len(gate.rules)
