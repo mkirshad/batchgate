@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.1 (not yet released)
+## 0.3.1 (2026-12-07)
 
 Added
 - `batchgate info [rules.json]`: prints the versions in use and, for a rules file, counts only (no column names,
