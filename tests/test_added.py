@@ -133,3 +133,63 @@ def test_save_and_load_keep_the_added_checks(full, tmp_path):
     df["weight_kg"] = df["weight_kg"] * 1000.0
     a, b = check(full, df), check(g2, df)
     assert a.block == b.block and [x.rule for x in a.breaks] == [x.rule for x in b.breaks]
+
+
+# ---- after the round 2 review (6 Dec 2026): four defects ----
+def test_completeness_all_adds_completeness_only():
+    g = Gate.fit(whist(), refs=REFS, add=["completeness_all"])
+    assert not [m for m in g.drift.mu.index if m.endswith(".distinct_share")]
+    assert "note.complete" in g.drift.mu.index and "invoice_time.complete" in g.drift.mu.index
+
+
+def test_column_kinds_for_the_added_checks_come_from_all_of_history():
+    from batchgate.added import pooled_kinds
+    for tiny in (0, -1):                                     # a tiny first or last batch must not decide the kinds
+        h = whist()
+        h[tiny] = (h[tiny][0], h[tiny][1].head(15))
+        k, _ = pooled_kinds(h)
+        assert k["order_id"] == "other" and k["note"] == "other" and k["channel"] == "code" and k["weight_kg"] == "numeric"
+
+
+def test_one_tiny_history_batch_does_not_blind_presence_or_units():
+    h = whist()
+    h[0] = (h[0][0], h[0][1].head(12))                       # a 12-row holiday
+    g = Gate.fit(h, refs=REFS, add=["presence", "unit_signature"])
+    df = wide(seed=301)
+    gone = df[df.channel != "web"].reset_index(drop=True)
+    assert any("channel=web" in b.rule and b.level == "clear" for b in check(g, gone).breaks)
+    df = wide(seed=302)
+    df["weight_kg"] = df["weight_kg"] * 1000.0
+    assert any(b.source == "unit_signature" and "weight_kg" in b.rule for b in check(g, df).breaks)
+
+
+def test_one_thin_day_for_a_value_does_not_unwatch_it():
+    h = whist()
+    d, df = h[10]
+    web = df.index[df.channel == "web"]
+    h[10] = (d, df.drop(web[5:]).reset_index(drop=True))     # only 5 web rows that day
+    g = Gate.fit(h, refs=REFS, add=["presence", "unit_signature"])
+    df = wide(seed=303)
+    gone = df[df.channel != "web"].reset_index(drop=True)
+    assert any("channel=web" in b.rule and b.level == "clear" for b in check(g, gone).breaks)
+    df = wide(seed=304)
+    m = df.channel == "web"
+    df.loc[m, "weight_kg"] = df.loc[m, "weight_kg"] * 1000.0
+    assert any(b.source == "unit_signature" and "channel=web" in b.rule for b in check(g, df).breaks)
+
+
+def test_unit_signature_names_the_nearest_constant():
+    from batchgate.added import _signature
+    ref = np.arange(1.0, 10.0)
+    assert _signature(ref * 3.78541, ref, tau=0.2) == 3.78541
+    assert _signature(ref * 3.6, ref, tau=0.2) == 3.6
+    assert _signature(ref * 2.54, ref, tau=0.2) == 2.54
+
+
+def test_resend_hash_warns_when_it_cannot_work():
+    as_text = [(d, df.assign(invoice_time=df.invoice_time.astype(str))) for d, df in whist()]
+    with pytest.warns(UserWarning, match="no date column"):
+        Gate.fit(as_text, refs=REFS, add=["resend_hash"])
+    same = [(d, wide(d, seed=1)) for d in pd.date_range("2024-01-01", periods=6)]
+    with pytest.warns(UserWarning, match="cannot fire"):
+        Gate.fit(same, refs=REFS, add=["resend_hash"])

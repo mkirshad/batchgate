@@ -9,7 +9,6 @@ def metrics(df, cols, extra=()):
     for c in extra:                                  # completeness_all: any other column, whatever its kind
         if c in df.columns:
             m[c + ".complete"] = float(df[c].notna().mean()) if len(df) else 0.0
-            m[c + ".distinct_share"] = float(df[c].nunique() / len(df)) if len(df) else 0.0
     for c in cols:
         if c not in df.columns:                      # a lost column shows up as missing metrics
             continue

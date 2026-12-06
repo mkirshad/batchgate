@@ -1,8 +1,8 @@
 """Optional checks (round 2 candidates), each switched on by name: Gate.fit(history, add=[...]). All are off by
 default, so a gate fitted without them is exactly batchgate 0.2.0.
 
-  completeness_all  the drift log also watches completeness and distinct share of every other column, whatever its
-                    kind (0.2.0 watches only number and code columns, so a wide text column could be emptied unseen)
+  completeness_all  the drift log also watches completeness of every other column, whatever its kind (0.2.0 watches
+                    only number and code columns, so a wide text column could be emptied unseen)
   presence          each code value present in every past batch, with at least MIN_ROWS rows each time, keeps a share
                     of rows near its past minimum: below a third of it is a clear break; below the minimum itself is
                     only a note (never blocks: on real data a value just under its minimum is ordinary).
@@ -16,7 +16,15 @@ default, so a gate fitted without them is exactly batchgate 0.2.0.
                     break above a limit set from history
 
 Prior work these build on is credited in the README. Constants below were fixed on 6 Dec 2026, before any run.
+
+Changed after the round 2 review (6 Dec 2026): completeness_all no longer adds a distinct share (for a date that is
+constant in a batch it was 1 / rows); column kinds come from all of history, not one batch; presence and
+unit_signature learn from the usual batches only (SMALL_BATCH) and a value or group needs to qualify in most of them
+(MOST), not all, with wobble taken at the 95th percentile, so one odd batch no longer blinds them; unit_signature
+names the nearest constant; resend_hash warns when it cannot work.
 """
+import warnings
+
 import numpy as np
 import pandas as pd
 
@@ -33,6 +41,21 @@ UNIT_MAX_WOBBLE = 0.25 # unit_signature: a column or group whose deciles wobble 
 MIN_GROUP_ROWS = 30    # unit_signature: a group's deciles are compared only with at least this many values
 MAX_GROUP_VALUES = 300 # unit_signature: group columns are code columns with 2 to this many values
 SAMPLE = 1000          # resend_hash: row hashes kept per past batch
+SMALL_BATCH = 0.25     # presence, unit_signature: past batches under this share of the median size are not learned from
+MOST = 0.95            # presence, unit_signature: "most" of the usual batches
+
+
+def pooled_kinds(hist, overrides=None):
+    """Column kinds from a sample of every history batch (as the rule miner does), not from one batch.
+    -> (kinds, pooled sample)"""
+    pool = pd.concat([df.sample(min(len(df), 3000), random_state=0) for _, df in hist], ignore_index=True)
+    return R.kinds(pool, overrides), pool
+
+
+def usual(hist):
+    """The history batches of ordinary size: a 30-row holiday batch teaches nothing about shares or deciles."""
+    med = float(np.median([len(df) for _, df in hist])) if hist else 0.0
+    return [(d, df) for d, df in hist if len(df) >= SMALL_BATCH * med]
 
 
 def _key(v):
@@ -45,6 +68,7 @@ def _clear(r, h):
 
 # ---------------------------------------------------------------- presence
 def fit_presence(hist, codecols):
+    hist = usual(hist)
     nb = len(hist)
     counts = {}                                       # (col, key) -> list of (count, rows) per batch
     for i, (_, df) in enumerate(hist):
@@ -57,7 +81,7 @@ def fit_presence(hist, codecols):
         missing = [i for i, x in enumerate(per) if x is None]
         if not missing:
             always.append([c, k])
-            if min(x[0] for x in per) >= MIN_ROWS:
+            if sorted(x[0] for x in per)[int((1 - MOST) * nb)] >= MIN_ROWS:   # MIN_ROWS rows in most batches
                 watch.append([c, k, min(x[0] / x[1] for x in per)])
         elif len(missing) == 1:
             loo[missing[0]] += 1                      # present in every other past batch, absent from this one
@@ -103,16 +127,14 @@ def _signature(q, ref, tau=np.log(1 + UNIT_TOL)):
     f = float(np.median(lr))
     if not np.all(np.abs(lr - f) <= tau):
         return None
-    for c in FACTORS:
-        if abs(f - np.log(c)) <= tau:
-            return c
-    return None
+    best = min(FACTORS, key=lambda c: abs(f - np.log(c)))        # the nearest constant, not the first in range
+    return best if abs(f - np.log(best)) <= tau else None
 
 
 def _calibrate(Q, ref):
     """-> (tau, constants seen in history) for one column or group, or None if it wobbles too much to watch."""
     wob = [np.abs(lr).max() for lr in (_logratios(q, ref) for q in Q) if lr is not None and len(lr)]
-    tau = max(np.log(1 + UNIT_TOL), max(wob) if wob else 0.0)
+    tau = max(np.log(1 + UNIT_TOL), float(np.quantile(wob, MOST)) if wob else 0.0)   # most batches, not the worst
     if tau > np.log(1 + UNIT_MAX_WOBBLE):
         return None
     return float(tau), sorted({s for s in (_signature(q, ref, tau) for q in Q) if s})
@@ -120,19 +142,19 @@ def _calibrate(Q, ref):
 
 def _group_deciles(df, g, nums):
     """-> {(key, num): (count, [9 deciles])} for one group column."""
-    sub = df[[g] + nums]
-    cnt = sub.groupby(g, observed=True)[nums].count()
-    qs = sub.groupby(g, observed=True)[nums].quantile(QS)
-    out = {}
-    for k in cnt.index:
-        for c in nums:
-            n = int(cnt.at[k, c])
-            if n >= MIN_GROUP_ROWS:
-                out[(_key(k), c)] = (n, qs.xs(k, level=0)[c].to_numpy(dtype=float))
+    gb = df[[g] + nums].groupby(g, observed=True)
+    cnt, qs = gb[nums].count(), gb[nums].quantile(QS)
+    keys, out = [_key(k) for k in cnt.index], {}
+    for c in nums:
+        Q = qs[c].unstack(level=-1).reindex(cnt.index).to_numpy(dtype=float)      # groups x 9 deciles
+        n = cnt[c].to_numpy()
+        for i in np.nonzero(n >= MIN_GROUP_ROWS)[0]:
+            out[(keys[i], c)] = (int(n[i]), Q[i])
     return out
 
 
 def fit_unit(hist, nums, groups):
+    hist = usual(hist)
     whole = {}
     for c in nums:
         Q = np.array([df[c].quantile(QS).to_numpy(dtype=float) for _, df in hist])
@@ -143,9 +165,12 @@ def fit_unit(hist, nums, groups):
     grp = []
     for g in groups:
         per = [_group_deciles(df, g, nums) for _, df in hist]
-        keys = set(per[0]).intersection(*per[1:]) if per else set()
-        for kc in sorted(keys):
-            Q = np.array([p[kc][1] for p in per])
+        seen = {}
+        for p in per:
+            for kc in p:
+                seen[kc] = seen.get(kc, 0) + 1
+        for kc in sorted(kc for kc, n in seen.items() if n >= MOST * len(per)):   # enough values in most batches
+            Q = np.array([p[kc][1] for p in per if kc in p])
             ref = np.nanmedian(Q, axis=0)
             cal = _calibrate(Q, ref)
             if cal:
@@ -192,6 +217,9 @@ def fit_resend(hist, cols):
         for j, s in enumerate(samples):
             if j != i and len(s):
                 worst = max(worst, float(np.isin(s, h).mean()))
+    if 3 * worst >= 1:
+        warnings.warn("resend_hash cannot fire: up to %.0f%% of a batch's rows (dates left out) already repeat between "
+                      "past batches" % (100 * worst), UserWarning, stacklevel=3)
     return dict(cols=list(cols), limit=worst, samples=[[int(x) for x in s] for s in samples])
 
 

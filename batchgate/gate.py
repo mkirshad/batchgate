@@ -12,6 +12,7 @@ Optional checks (off by default, see batchgate.added) add their own breaks, whic
 completeness_all adds metrics to the drift log. Each break says which check raised it (Break.source).
 """
 import json
+import warnings
 from dataclasses import dataclass, field
 
 import pandas as pd
@@ -101,17 +102,20 @@ class Gate:
             fake = [(pd.Timestamp("1970-01-01"), df) for _, df in hist]
             rules = R.mine(fake, refs, tuple(skip) + ("batch_day",), kinds)
         last = hist[-1][1]
-        k = R.kinds(last, kinds)
         added = {}
+        k, pool = A.pooled_kinds(hist, kinds) if add else ({}, None)   # kinds from all of history, not one batch
         if "completeness_all" in add:
             added["completeness_all"] = {}
         if "presence" in add:
             added["presence"] = A.fit_presence(hist, [c for c, v in k.items() if v == "code"])
         if "unit_signature" in add:
             nums = [c for c, v in k.items() if v == "numeric"]
-            groups = [c for c, v in k.items() if v == "code" and 2 <= last[c].nunique() <= A.MAX_GROUP_VALUES]
+            groups = [c for c, v in k.items() if v == "code" and 2 <= pool[c].nunique() <= A.MAX_GROUP_VALUES]
             added["unit_signature"] = A.fit_unit(hist, nums, groups)
         if "resend_hash" in add:
+            if "time" not in k.values():
+                warnings.warn("resend_hash: no date column found in history (dates held as text?). A batch re-sent "
+                              "with rewritten dates will not be recognised; parse the dates first.", UserWarning, stacklevel=2)
             added["resend_hash"] = A.fit_resend(hist, [c for c, v in k.items() if v != "time"])
         return cls(rules, DriftLog.fit(hist, all_columns="completeness_all" in add), ref_names=refs.keys(),
                    schema={c: _cls(last[c]) for c in last.columns}, added=added, **kw)
@@ -171,8 +175,8 @@ class Gate:
         if "resend_hash" in self.added:
             prev = self._prepare(previous)[0] if previous is not None and len(previous) else None
             breaks += [Break(t, r, h, lv, "resend_hash") for t, r, h, lv, _ in A.check_resend(self.added["resend_hash"], df, prev)]
-        parts = self.drift.score_parts(df) if self.drift else {}
-        z, where = self.drift.score(df) if self.drift else (0.0, "")
+        parts = self.drift.score_parts(df) if self.drift else {}          # one pass over the drift metrics
+        z, where = max(parts.values(), key=lambda t: t[0]) if parts else (0.0, "")
         reasons = []
         if any(b.level == "clear" for b in breaks):
             reasons.append("%d rule(s) clearly broken" % sum(b.level == "clear" for b in breaks))
