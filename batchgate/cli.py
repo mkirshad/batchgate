@@ -2,17 +2,21 @@
 
   batchgate fit   past1.csv past2.csv ... -o rules.json [--ref NAME=table.csv:COLUMN ...]
   batchgate fit   all_history.parquet --split-by DATE_COLUMN -o rules.json [--skip order] [--numeric qty,units]
+                  [--add presence,unit_signature]
   batchgate show  rules.json
   batchgate drop  rules.json 4 7
   batchgate check new.csv -r rules.json [--ref NAME=table.csv:COLUMN ...] [--day 2024-04-01] [--rules-only]
+                  [--previous yesterday.csv]
 
 `check` exits with 1 when the batch should be blocked, 0 when it passes (so it can stop a pipeline step).
 """
 import argparse
 import sys
+import warnings
 
 import pandas as pd
 
+from . import added as A
 from . import rules as R
 from .gate import Gate
 
@@ -24,7 +28,9 @@ def _parse_dates(df):
             continue
         s = df[c].dropna().astype(str).head(200)
         if len(s) and (s.str.len() >= 8).all() and s.str.contains(r"\d[-/]\d").all():
-            conv = pd.to_datetime(df[c], errors="coerce")
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")           # pandas warns when it cannot guess one date format
+                conv = pd.to_datetime(df[c], errors="coerce")
             if conv.notna().sum() >= 0.95 * df[c].notna().sum():
                 df[c] = conv
     return df
@@ -60,7 +66,9 @@ def main(argv=None):
     f.add_argument("-o", "--out", required=True)
     f.add_argument("--split-by", help="date/time column: one batch per calendar day of it")
     f.add_argument("--ref", action="append", help="reference table NAME=path:COLUMN")
-    f.add_argument("--skip", default="", help="rule kinds to leave out, comma separated: " + ", ".join(R.KINDS))
+    f.add_argument("--skip", default="", help="rule kinds or default checks to leave out, comma separated: "
+                   + ", ".join(R.KINDS + A.DEFAULT))
+    f.add_argument("--add", default="", help="experimental checks to switch on, comma separated: " + ", ".join(A.EXPERIMENTAL))
     f.add_argument("--numeric", default="", help="whole-number columns to treat as amounts (for sums and order rules)")
     c = sub.add_parser("check", help="check one new batch against frozen rules")
     c.add_argument("file")
@@ -68,6 +76,7 @@ def main(argv=None):
     c.add_argument("--day", help="the batch's day, enables the date-equals-batch-day rules")
     c.add_argument("--ref", action="append", help="reference table NAME=path:COLUMN")
     c.add_argument("--rules-only", action="store_true", help="never block on drift alone, only on broken rules")
+    c.add_argument("--previous", help="the batch accepted before this one: catches the same file delivered again")
     s = sub.add_parser("show", help="list the rules in a rules file, numbered")
     s.add_argument("rules")
     d = sub.add_parser("drop", help="remove rules from a rules file by their number in `show`")
@@ -84,7 +93,7 @@ def main(argv=None):
         else:
             hist = frames
         g = Gate.fit(hist, refs_from(a), skip=[x for x in a.skip.split(",") if x],
-                     kinds={x: "numeric" for x in a.numeric.split(",") if x})
+                     kinds={x: "numeric" for x in a.numeric.split(",") if x}, add=[x for x in a.add.split(",") if x])
         g.save(a.out)
         print("%d rules learned from %d batches -> %s" % (len(g.rules), len(hist), a.out))
         return 0
@@ -100,7 +109,8 @@ def main(argv=None):
     g = Gate.load(a.rules)
     if a.rules_only:
         g.drift_block = None
-    v = g.check(read(a.file, dates=False), pd.Timestamp(a.day) if a.day else None, refs_from(a))
+    v = g.check(read(a.file, dates=False), pd.Timestamp(a.day) if a.day else None, refs_from(a),
+                previous=read(a.previous, dates=False) if a.previous else None)
     print(v)
     return 1 if v.block else 0
 

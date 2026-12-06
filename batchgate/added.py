@@ -1,0 +1,283 @@
+"""Checks beside the learned rules. Two are on by default; two are experimental and switched on by name.
+
+On by default (leave one out with Gate.fit(..., skip=["resend_hash"])):
+
+  completeness_all  the drift log also watches completeness of every column it did not watch before (text, dates,
+                    keys), so a wide text column cannot be emptied unseen
+  resend_hash       today's rows, dates left out, already seen in the previous batch or in one past batch: a clear
+                    break above a limit set from history. Pass the batch accepted before this one as
+                    Gate.check(..., previous=...) to catch yesterday's file delivered again
+
+Experimental (off by default; Gate.fit(..., add=["presence"])). They helped on the datasets they were built on and
+have no result on unseen data yet:
+
+  presence          each code value present in every usual past batch, with at least MIN_ROWS rows in most of them,
+                    keeps a share of rows near its past minimum: below a third of it is a clear break; below the
+                    minimum itself is only a note (never blocks: on real data a value just under its minimum is
+                    ordinary), and at most MAX_NOTES notes are listed.
+                    Plus the share of always-present values absent today, against a limit found by leaving out each
+                    past batch in turn (clearly above it is a clear break, a little above it a note)
+  unit_signature    a number column, or one group of it, whose deciles q10..q90 all moved by one common factor close
+                    to a unit-conversion constant (never seen for that column or group in history): a clear break
+                    naming the constant. "Close" is the larger of 3% and the column's (or group's) own largest decile
+                    wobble in history; a column or group wobbling more than 25% is not watched, so it is blind where
+                    values swing with the season
+
+Prior work these build on is credited in the README. presence and unit_signature learn from the usual batches only
+(SMALL_BATCH) and a value or group needs to qualify in most of them (MOST), so one odd batch does not blind them.
+unit_signature's tolerance is the largest wobble in the usual batches: the 95th percentile was tried and gave false
+alarms on seasonal change.
+"""
+import warnings
+
+import numpy as np
+import pandas as pd
+
+from . import rules as R
+
+NAMES = ("completeness_all", "presence", "unit_signature", "resend_hash")
+DEFAULT = ("completeness_all", "resend_hash")      # on unless skipped
+EXPERIMENTAL = ("presence", "unit_signature")     # on only when asked for
+
+MIN_ROWS = 20          # presence: a value is watched only if it had at least this many rows in every past batch
+QS = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+CONSTANTS = [10, 100, 1000, 2.54, 0.3048, 1.609344, 0.453592, 3.78541, 0.264172, 3.6, 60, 3600]
+FACTORS = sorted(set(CONSTANTS + [1.0 / c for c in CONSTANTS]))
+UNIT_TOL = 0.03        # unit_signature: smallest tolerance (deciles around one factor, the factor around a constant)
+UNIT_MAX_WOBBLE = 0.25 # unit_signature: a column or group whose deciles wobble more than this in history is not watched
+MIN_GROUP_ROWS = 30    # unit_signature: a group's deciles are compared only with at least this many values
+MAX_GROUP_VALUES = 300 # unit_signature: group columns are code columns with 2 to this many values
+SAMPLE = 1000          # resend_hash: row hashes kept per past batch
+SMALL_BATCH = 0.25     # presence, unit_signature: past batches under this share of the median size are not learned from
+MOST = 0.95            # presence, unit_signature: "most" of the usual batches
+MAX_NOTES = 3          # presence: notes listed per batch; the rest are counted in one line
+
+
+def pooled_kinds(hist, overrides=None):
+    """Column kinds from a sample of every history batch (as the rule miner does), not from one batch.
+    -> (kinds, pooled sample)"""
+    pool = pd.concat([df.sample(min(len(df), 3000), random_state=0) for _, df in hist], ignore_index=True)
+    return R.kinds(pool, overrides), pool
+
+
+def usual(hist):
+    """The history batches of ordinary size: a 30-row holiday batch teaches nothing about shares or deciles."""
+    med = float(np.median([len(df) for _, df in hist])) if hist else 0.0
+    return [(d, df) for d, df in hist if len(df) >= SMALL_BATCH * med]
+
+
+def _key(v):
+    return R.norm_key(v)
+
+
+def _clear(r, h):
+    return r > max(3 * h, h + 0.01)
+
+
+# ---------------------------------------------------------------- presence
+def fit_presence(hist, codecols):
+    hist = usual(hist)
+    nb = len(hist)
+    counts = {}                                       # (col, key) -> list of (count, rows) per batch
+    for i, (_, df) in enumerate(hist):
+        n = len(df)
+        for c in codecols:
+            for k, cnt in df[c].value_counts(dropna=True).items():
+                counts.setdefault((c, _key(k)), [None] * nb)[i] = (int(cnt), n)
+    watch, always, loo = [], [], np.zeros(nb)
+    for (c, k), per in counts.items():
+        missing = [i for i, x in enumerate(per) if x is None]
+        if not missing:
+            always.append([c, k])
+            if sorted(x[0] for x in per)[int((1 - MOST) * nb)] >= MIN_ROWS:   # MIN_ROWS rows in most batches
+                watch.append([c, k, min(x[0] / x[1] for x in per)])
+        elif len(missing) == 1:
+            loo[missing[0]] += 1                      # present in every other past batch, absent from this one
+    h = float(loo.max() / max(len(always), 1)) if nb else 0.0
+    return dict(watch=watch, always=always, absent_hist=h)
+
+
+def check_presence(st, df):
+    out, notes, n = [], [], max(len(df), 1)
+    cols = {c for c, _, _ in st["watch"]} | {c for c, _ in st["always"]}
+    vc = {c: {_key(k): int(v) for k, v in df[c].value_counts(dropna=True).items()} for c in cols if c in df.columns}
+    for c, k, lo in st["watch"]:
+        if c not in vc:
+            continue
+        share = vc[c].get(k, 0) / n
+        lv = "clear" if share < lo / 3 else ("note" if share < lo else None)
+        if lv:
+            (out if lv == "clear" else notes).append(
+                ("%s=%s keeps at least %.2f%% of rows (today %.2f%%)" % (c, k, 100 * lo, 100 * share),
+                 share, lo, lv, "floor"))
+    notes.sort(key=lambda t: t[1] / t[2])             # the largest fall first
+    out += notes[:MAX_NOTES]
+    if len(notes) > MAX_NOTES:
+        out.append(("%d more values a little under their past minimum share" % (len(notes) - MAX_NOTES),
+                    0.0, 0.0, "note", "floor"))
+    if st["always"]:
+        absent = [ck for ck in st["always"] if ck[0] in vc and ck[1] not in vc[ck[0]]]
+        r = len(absent) / len(st["always"])
+        lv = R.level(r, st["absent_hist"])
+        lv = "note" if lv == "slight" else lv         # like a thinned value: only a clear break may block
+        if lv:
+            names = ", ".join("%s=%s" % tuple(a) for a in absent[:5]) + (" ..." if len(absent) > 5 else "")
+            out.append(("always-present values absent: %d of %d (%s)" % (len(absent), len(st["always"]), names),
+                        r, st["absent_hist"], lv, "rate"))
+    return out
+
+
+# ---------------------------------------------------------------- unit_signature
+def _logratios(q, ref):
+    q, ref = np.asarray(q, dtype=float), np.asarray(ref, dtype=float)
+    ok = np.isfinite(q) & np.isfinite(ref) & (q > 0) & (ref > 0)
+    return np.log(q[ok] / ref[ok]) if ok.sum() >= 5 else None
+
+
+def _signature(q, ref, tau=np.log(1 + UNIT_TOL)):
+    """The conversion constant all deciles moved by, or None. tau: tolerance in log units."""
+    lr = _logratios(q, ref)
+    if lr is None:
+        return None
+    f = float(np.median(lr))
+    if not np.all(np.abs(lr - f) <= tau):
+        return None
+    best = min(FACTORS, key=lambda c: abs(f - np.log(c)))        # the nearest constant, not the first in range
+    return best if abs(f - np.log(best)) <= tau else None
+
+
+def _calibrate(Q, ref):
+    """-> (tau, constants seen in history) for one column or group, or None if it wobbles too much to watch."""
+    wob = [np.abs(lr).max() for lr in (_logratios(q, ref) for q in Q) if lr is not None and len(lr)]
+    # the WORST batch, not most: with the 95th percentile, groups that swing with the season were watched with a
+    # wide tolerance and a summer rise of 1.6 times was named a unit change (grid, 15 false alarms, 6 Dec re-run)
+    tau = max(np.log(1 + UNIT_TOL), max(wob) if wob else 0.0)
+    if tau > np.log(1 + UNIT_MAX_WOBBLE):
+        return None
+    return float(tau), sorted({s for s in (_signature(q, ref, tau) for q in Q) if s})
+
+
+def _group_deciles(df, g, nums):
+    """-> {(key, num): (count, [9 deciles])} for one group column."""
+    gb = df[[g] + nums].groupby(g, observed=True)
+    cnt, qs = gb[nums].count(), gb[nums].quantile(QS)
+    keys, out = [_key(k) for k in cnt.index], {}
+    for c in nums:
+        Q = qs[c].unstack(level=-1).reindex(cnt.index).to_numpy(dtype=float)      # groups x 9 deciles
+        n = cnt[c].to_numpy()
+        for i in np.nonzero(n >= MIN_GROUP_ROWS)[0]:
+            out[(keys[i], c)] = (int(n[i]), Q[i])
+    return out
+
+
+def fit_unit(hist, nums, groups):
+    hist = usual(hist)
+    whole = {}
+    for c in nums:
+        Q = np.array([df[c].quantile(QS).to_numpy(dtype=float) for _, df in hist])
+        ref = np.nanmedian(Q, axis=0)
+        cal = _calibrate(Q, ref)
+        if cal:
+            whole[c] = dict(ref=ref.tolist(), tau=cal[0], off=cal[1])
+    grp = []
+    for g in groups:
+        per = [_group_deciles(df, g, nums) for _, df in hist]
+        seen = {}
+        for p in per:
+            for kc in p:
+                seen[kc] = seen.get(kc, 0) + 1
+        for kc in sorted(kc for kc, n in seen.items() if n >= MOST * len(per)):   # enough values in most batches
+            Q = np.array([p[kc][1] for p in per if kc in p])
+            ref = np.nanmedian(Q, axis=0)
+            cal = _calibrate(Q, ref)
+            if cal:
+                grp.append([g, kc[0], kc[1], ref.tolist(), cal[0], cal[1]])
+    return dict(whole=whole, groups=grp)
+
+
+def check_unit(st, df):
+    out = []
+    for c, w in st["whole"].items():
+        if c in df.columns and pd.api.types.is_numeric_dtype(df[c]):
+            s = _signature(df[c].quantile(QS).to_numpy(dtype=float), w["ref"], w["tau"])
+            if s and s not in w["off"]:
+                out.append(("%s scaled by %g (a unit change?)" % (c, s), 1.0, 0.0, "clear", "rule"))
+    by = {}
+    for g, k, c, ref, tau, off in st["groups"]:
+        by.setdefault(g, []).append((k, c, ref, tau, off))
+    for g, items in by.items():
+        nums = sorted({c for _, c, _, _, _ in items if c in df.columns and pd.api.types.is_numeric_dtype(df[c])})
+        if g not in df.columns or not nums:
+            continue
+        today = _group_deciles(df, g, nums)
+        for k, c, ref, tau, off in items:
+            if (k, c) in today:
+                s = _signature(today[(k, c)][1], ref, tau)
+                if s and s not in off:
+                    out.append(("%s scaled by %g where %s=%s (a unit change?)" % (c, s, g, k), 1.0, 0.0, "clear", "rule"))
+    return out
+
+
+# ---------------------------------------------------------------- resend_hash
+def _hashes(df, cols):
+    return np.unique(pd.util.hash_pandas_object(df[cols], index=False).to_numpy(dtype=np.uint64))
+
+
+def _pack(h):
+    """Row hashes as one hex string (16 characters each), so a rules file stays a few lines per past batch."""
+    return np.asarray(h, dtype=">u8").tobytes().hex()
+
+
+def _unpack(s):
+    return np.frombuffer(bytes.fromhex(s), dtype=">u8").astype(np.uint64)
+
+
+def text_dates(df):
+    """Text columns that plainly hold dates (2024-04-01, 04/01/2024 10:00 ...): resend_hash cannot leave these out."""
+    out = []
+    for c in df.columns:
+        if R.is_text(df[c]):
+            s = df[c].dropna().astype(str).head(200)
+            if len(s) and (s.str.len() >= 8).all() and s.str.contains(r"\d[-/]\d").all():
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    if pd.to_datetime(s, errors="coerce").notna().mean() >= 0.95:
+                        out.append(c)
+    return out
+
+
+def fit_resend(hist, cols):
+    H = [_hashes(df, cols) for _, df in hist]
+    rng = np.random.default_rng(0)
+    samples = [np.sort(h if len(h) <= SAMPLE else rng.choice(h, SAMPLE, replace=False)) for h in H]
+    worst = 0.0
+    for i, h in enumerate(H):
+        if i and len(h):
+            worst = max(worst, float(np.isin(h, H[i - 1]).mean()))
+        for j, s in enumerate(samples):
+            if j != i and len(s):
+                worst = max(worst, float(np.isin(s, h).mean()))
+    if 3 * worst >= 1:
+        warnings.warn("resend_hash is off for this data: up to %.0f%% of a batch's rows (dates left out) already "
+                      "repeat between past batches, so a re-sent batch cannot be told apart" % (100 * worst),
+                      UserWarning, stacklevel=3)
+        return None
+    return dict(cols=list(cols), limit=worst, samples=[_pack(s) for s in samples])
+
+
+def check_resend(st, df, previous=None):
+    if any(c not in df.columns for c in st["cols"]) or not len(df):
+        return []
+    h = _hashes(df, st["cols"])
+    share, where = 0.0, ""
+    if previous is not None and len(previous) and all(c in previous.columns for c in st["cols"]):
+        share, where = float(np.isin(h, _hashes(previous, st["cols"])).mean()), "the previous batch"
+    for j, s in enumerate(st["samples"]):
+        if len(s):
+            x = float(np.isin(_unpack(s) if isinstance(s, str) else np.asarray(s, dtype=np.uint64), h).mean())
+            if x > share:
+                share, where = x, "past batch %d" % (j + 1)
+    if _clear(share, st["limit"]):
+        return [("%.0f%% of rows already seen in %s (dates left out)" % (100 * share, where),
+                 share, st["limit"], "clear", "rule")]
+    return []
