@@ -16,7 +16,7 @@ have no result on unseen data yet:
                     minimum itself is only a note (never blocks: on real data a value just under its minimum is
                     ordinary), and at most MAX_NOTES notes are listed.
                     Plus the share of always-present values absent today, against a limit found by leaving out each
-                    past batch in turn
+                    past batch in turn (clearly above it is a clear break, a little above it a note)
   unit_signature    a number column, or one group of it, whose deciles q10..q90 all moved by one common factor close
                     to a unit-conversion constant (never seen for that column or group in history): a clear break
                     naming the constant. "Close" is the larger of 3% and the column's (or group's) own largest decile
@@ -119,6 +119,7 @@ def check_presence(st, df):
         absent = [ck for ck in st["always"] if ck[0] in vc and ck[1] not in vc[ck[0]]]
         r = len(absent) / len(st["always"])
         lv = R.level(r, st["absent_hist"])
+        lv = "note" if lv == "slight" else lv         # like a thinned value: only a clear break may block
         if lv:
             names = ", ".join("%s=%s" % tuple(a) for a in absent[:5]) + (" ..." if len(absent) > 5 else "")
             out.append(("always-present values absent: %d of %d (%s)" % (len(absent), len(st["always"]), names),

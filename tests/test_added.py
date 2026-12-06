@@ -278,3 +278,12 @@ def test_cli_add_skip_and_previous(tmp_path, capsys):
     again.to_csv(t, index=False)
     code = main(["check", str(t), "-r", rules, "--ref", "stores=%s:store_id" % ref, "--previous", str(y)])
     assert code == 1 and "already seen in the previous batch" in capsys.readouterr().out
+
+
+def test_a_few_absent_values_are_a_note_and_many_are_a_clear_break():
+    from batchgate.added import check_presence
+    st = dict(watch=[], always=[["c", str(i)] for i in range(100)], absent_hist=0.02)
+    few = pd.DataFrame({"c": [str(i) for i in range(96)]})           # 4 of 100 absent: a little above the past 2%
+    many = pd.DataFrame({"c": [str(i) for i in range(60)]})          # 40 of 100 absent
+    assert [o[3] for o in check_presence(st, few)] == ["note"]
+    assert [o[3] for o in check_presence(st, many)] == ["clear"]
