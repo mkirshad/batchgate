@@ -40,7 +40,7 @@ batchgate show rules.json          # numbered list of the rules
 batchgate drop rules.json 12       # remove a rule you do not want
 
 # check today's batch: exit code 1 = block, 0 = pass
-batchgate check today.csv -r rules.json --ref stores=stores.csv:store_id --day 2024-04-01
+batchgate check today.csv -r rules.json --ref stores=stores.csv:store_id --day 2024-04-01 --previous yesterday.csv
 ```
 
 From Python:
@@ -51,13 +51,14 @@ from batchgate import Gate
 gate = Gate.fit(past_batches, refs={"stores": set(store_ids)})   # list of (day, DataFrame), oldest first
 gate.save("rules.json")                                          # frozen: never re-learned from checked batches
 
-verdict = Gate.load("rules.json").check(today_df, day=today, refs={"stores": set(store_ids)})
+verdict = Gate.load("rules.json").check(today_df, day=today, refs={"stores": set(store_ids)},
+                                        previous=yesterday_df)   # optional: catches the same file sent again
 if verdict.block:
     raise RuntimeError(str(verdict))
 ```
 
 Use at least 5 past batches; 30 or more, covering the seasons you will check, is better. Learning takes a minute or
-two on tables with a few dozen columns and 100,000 rows per batch; checking a batch takes well under a second.
+two on tables with a few dozen columns and 100,000 rows per batch; checking a batch takes under a second.
 
 ## Rules it looks for
 
@@ -80,6 +81,33 @@ while drift is unusual, or if drift alone is extreme (z > 8). It is also blocked
 read is missing, or if a column no longer holds its type (text where numbers were). These thresholds are fixed, not
 tuned per dataset.
 
+## Checks beside the rules
+
+Some faults break no rule. Two checks for them are on by default since 0.3; two more are experimental.
+
+| Check | Default | What it catches |
+|---|---|---|
+| `completeness_all` | on | The drift log also watches how full every other column is (text, dates, keys), so a free-text or key column cannot be emptied unseen. |
+| `resend_hash` | on | A batch whose rows, dates left out, were already delivered: yesterday's file sent again with today's date, or an old batch sent again. Give the batch accepted before this one as `previous=` (`--previous`) to catch the first case. |
+| `presence` | off, experimental | A value that is in every usual past batch (a region, a carrier) is gone, or has fallen to under a third of its smallest past share. Smaller falls are listed as notes and never block. |
+| `unit_signature` | off, experimental | A number column, or one group of it, moved by one common factor close to a unit-conversion constant (1.609, 2.54, 1000 ...). The alarm names the constant. |
+
+```
+BLOCK: 1 rule(s) clearly broken
+  clear  100% of rows already seen in the previous batch (dates left out)  (100.00% of rows, history at most 0.00%)  [resend_hash]
+  drift: largest z 2.0 on total.distinct
+```
+
+- `Gate.fit(..., skip=["resend_hash"])` or `--skip resend_hash,completeness_all` leaves a default check out.
+- `Gate.fit(..., add=["presence", "unit_signature"])` or `--add presence,unit_signature` switches the experimental
+  ones on. They helped on the datasets they were built on and have no result on unseen data yet, so treat their
+  alarms as hints. `unit_signature` does not watch columns that swing with the season, and it makes checking slower
+  on tables with large group columns.
+- `resend_hash` keeps 1,000 row hashes per past batch in the rules file (about 16 KB per batch). It needs date
+  columns to be real dates: `fit` warns if a column holds dates as text. If rows normally repeat between batches
+  (a third or more), it switches itself off and `fit` says so.
+- Rules files written by 0.1 and 0.2 still load; they run without these checks until you fit again.
+
 Controls:
 
 - `Gate.fit(..., skip=["order"])` or `batchgate fit --skip order,unique` leaves rule kinds out.
@@ -94,23 +122,41 @@ Three public datasets, January to March 2024 as history and every day of April t
 fault injected into 30 test days at 10% and 100% of rows (720 bad batches and 91 clean ones per dataset). Each cell
 is *false alarms on clean batches / faults caught*.
 
-| Dataset | batchgate 0.2 | batchgate 0.2, rules only | Drift monitor, usual setting (k=3) | Drift monitor, threshold picked on the test |
-|---|---|---|---|---|
-| NYC yellow taxi trips (about 122,000 rows a day) | 8.8% / 83.9% | 2.2% / 75.8% | 75.8% / 90.3% | 2.2% / 31.1% |
-| US airline on-time flights (about 20,000 a day) | 0.0% / 82.2% | 0.0% / 69.6% | 54.9% / 78.6% | 0.0% / 37.5% |
-| US EIA-930 power grid, hourly (about 1,500 a day) | 4.4% / 95.8% | 4.4% / 71.7% | 74.7% / 89.0% | 0.0% / 54.2% |
+| Dataset | batchgate 0.3 | batchgate 0.2 | batchgate 0.2, rules only | Drift monitor, usual setting (k=3) | Drift monitor, threshold picked on the test |
+|---|---|---|---|---|---|
+| NYC yellow taxi trips (about 122,000 rows a day) | 8.8% / 83.9% | 8.8% / 83.9% | 2.2% / 75.8% | 75.8% / 90.3% | 2.2% / 31.1% |
+| US airline on-time flights (about 20,000 a day) | 0.0% / 90.6% | 0.0% / 82.2% | 0.0% / 69.6% | 54.9% / 78.6% | 0.0% / 37.5% |
+| US EIA-930 power grid, hourly (about 1,500 a day) | 4.4% / 95.8% | 4.4% / 95.8% | 4.4% / 71.7% | 74.7% / 89.0% | 0.0% / 54.2% |
+
+On these twelve faults 0.3 differs from 0.2 only on the airline data: its tail-number column, emptied on 10% or
+100% of rows, went unseen in 0.2 and is blocked every time by `completeness_all`.
+
+A thirteenth fault, **yesterday's batch delivered again with today's date** (30 test days per dataset), is not in
+the table. 0.2 blocked it on 10%, 0% and 10% of days (taxi, airline, grid); 0.3 blocks it on 100% of days on all
+three, through `resend_hash`. No clean batch changed its verdict between 0.2 and 0.3, and every faulty batch 0.2
+blocked is still blocked.
 
 How to read this honestly:
 
 - The drift monitor is a re-implementation in the style of Deequ's anomaly checks, not Deequ itself.
 - batchgate was built and improved on these three datasets. Version 0.1 was tested on the grid data before that data
-  had been looked at (3.3% / 87.8%); version 0.2 fixes and adds rules after seeing all three, so its numbers are not a
-  clean test. Expect less on your data.
+  had been looked at (3.3% / 87.8%); versions 0.2 and 0.3 fix and add things after seeing all three, so their numbers
+  here are not a clean test. Expect less on your data.
 - On the taxi data 6 of the 8 false alarms come from the extreme-drift block (a few very large fares on a day), not
   from rules. `--rules-only` avoids them at the cost of some recall.
+- `resend_hash` is the one part of 0.3 with a clean test. The test was fixed in writing first, then run once on a
+  fourth dataset that had not been looked at (Iowa liquor sales 2024, one batch per sale date): the re-sent day was
+  blocked on 26 of 26 days, against 1 of 26 for 0.2, with the same false alarms (4 of 79 clean days).
+- `completeness_all` was changed after that test (it now watches completeness only), and it gains on one dataset of
+  four. Its numbers are not a clean test.
+- The experimental checks have results only on the data they were built on. There, with no added false alarm,
+  `presence` took "the most frequent group is missing" from under 10% of days to 100% (taxi, airline) and to 73%
+  (Iowa), and `unit_signature` took a miles-to-kilometres change on every taxi row from 13% to 100%. A group that
+  loses half its rows is still missed.
 
 **Where it is weak.** Faults that keep every rule true are left to the drift log: a unit change on a column with no
-rule, rows that are simply missing, a column emptied that already had gaps. Data whose rules are only nearly true
+rule, rows that are simply missing, a group that loses part of its rows, a number column emptied on a small share of
+rows when it already had gaps. Data whose rules are only nearly true
 gives fewer rules (the grid's generation-by-fuel sum holds on 82% of rows). Rules learned in winter can break in
 summer (all grid false alarms are of this kind): learn from history that covers the seasons you will check, and drop
 rules that turn out to be seasonal. Order rules between unrelated columns (`delay <= distance`) are harmless noise;
@@ -132,7 +178,7 @@ lists rules worth declaring there.
 
 ## Related work
 
-batchgate combines known ideas; it does not claim a new method.
+batchgate combines known ideas; it does not claim a new method. That includes the checks added in 0.3.
 
 - Fariha, Tiwari, Radhakrishna, Gulwani, Meliou. *Conformance Constraint Discovery: Measuring Trust in Data-Driven
   Systems.* SIGMOD 2021. Learned linear constraints among numeric columns, including per-partition constraints; the
@@ -146,6 +192,18 @@ batchgate combines known ideas; it does not claim a new method.
   the lookup and order rules.
 - The framing, block on damage rather than on difference, comes from danger theory in artificial immune systems
   (Matzinger 1994; Aickelin and Cayzer 2002).
+- `resend_hash`: row hashes to recognise data already loaded are standard practice, for example the hashdiff of
+  Data Vault 2.0; Shukla, [*How we handled a vendor retry that loaded twice in
+  Snowflake*](https://www.sqlservercentral.com/articles/how-we-handled-a-vendor-retry-that-loaded-twice-in-snowflake)
+  (SQLServerCentral, 2026) fingerprints whole files the same way. Leaving the date columns out is the only detail
+  added here.
+- `completeness_all`: Deequ's column profiler and TensorFlow Data Validation already report missing values for each
+  column.
+- `presence`: Bylois, Neven, Vansummeren. *Stable Conditional Metrics for Data Ingestion Validation.* ADBIS 2023
+  (metrics per value of a column, compared with their own history); the `dimension_anomalies` test of the
+  [Elementary](https://docs.elementary-data.com/data-tests/anomaly-detection-tests/dimension-anomalies) dbt package.
+- `unit_signature`: unit inconsistencies as a class of fault are described in Khaki, *Progressive Cleaning and Mining
+  of Uncertain Smart Water Meter Data*, 2020 ([arXiv 2002.02552](https://arxiv.org/abs/2002.02552)).
 
 ## About
 

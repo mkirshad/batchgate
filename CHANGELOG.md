@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.0 (not yet released)
+
+Added
+- Check `resend_hash`, on by default: blocks a batch whose rows, dates left out, were already delivered (yesterday's
+  file sent again with today's date, or an old batch sent again). `Gate.check(..., previous=...)` and
+  `batchgate check --previous` take the batch accepted before this one.
+- Check `completeness_all`, on by default: the drift log also watches how full every text, date and key column is,
+  so such a column cannot be emptied unseen.
+- Experimental checks, off by default: `presence` (a value present in every usual past batch is gone or nearly
+  gone) and `unit_signature` (a column or one group of it moved by a unit-conversion constant).
+  `Gate.fit(add=[...])` and `batchgate fit --add` switch them on.
+- `Gate.fit(skip=[...])` and `--skip` also take the names of default checks to leave out.
+- `Break.source` says which check raised a break; `Verdict.drift_parts` gives the drift score with and without the
+  added completeness metrics.
+
+Changed
+- The drift log reads column kinds from all of history, as the rule search does, not from the first past batch.
+  A first batch that was very small could make it watch the wrong columns.
+- Rules file format 3 when a check is stored. Files from 0.1 and 0.2 still load and run without the new checks;
+  0.2 cannot read a format 3 file.
+- A gate fitted with default settings can give different verdicts from 0.2. To get rules and drift log only, fit
+  with `skip=["resend_hash", "completeness_all"]`.
+
 ## 0.2.0 (2026-12-04)
 
 Fixed
