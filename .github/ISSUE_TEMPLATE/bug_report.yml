@@ -1,0 +1,38 @@
+name: Bug report
+description: Something went wrong, or a batch was blocked or passed when it should not have been
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting. batchgate sends nothing anywhere, so this report is the only way we learn of a problem.
+        Please do not paste real data. Column names can be replaced with made-up ones.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Command and output
+      description: The command or Python lines you ran and the full message or error text.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: info
+    attributes:
+      label: Output of `batchgate info`
+      description: Run `batchgate info` (or `batchgate info rules.json`). It prints versions and counts only, no column names or values.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: repeat
+    attributes:
+      label: A small example that shows it (optional)
+      description: A few made-up rows or a short script that gives the same result, if you can.
+      render: python

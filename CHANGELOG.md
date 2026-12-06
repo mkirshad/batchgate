@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.1 (not yet released)
+
+Added
+- `batchgate info [rules.json]`: prints the versions in use and, for a rules file, counts only (no column names,
+  no values), to paste into a bug report.
+- A bug report form on GitHub that asks for that output.
+
+Changed
+- The command line exits with 2 when it could not do its work (a file not found, a wrong option, too little
+  history), with a one-line message instead of a Python traceback. Exit code 1 now always means a blocked batch.
+- An unexpected error still shows its traceback, exits with 2, and says where to report it.
+
+Fixed
+- `batchgate drop` and `Gate.drop()` with a number that is not a rule: 0 named the last rule as dropped and removed
+  nothing, and a number past the end crashed. Both are now refused with a message.
+
 ## 0.3.0 (2026-12-06)
 
 Added

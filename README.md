@@ -39,7 +39,7 @@ batchgate fit history.parquet --split-by order_date -o rules.json --ref stores=s
 batchgate show rules.json          # numbered list of the rules
 batchgate drop rules.json 12       # remove a rule you do not want
 
-# check today's batch: exit code 1 = block, 0 = pass
+# check today's batch: exit code 0 = pass, 1 = block, 2 = the check could not run
 batchgate check today.csv -r rules.json --ref stores=stores.csv:store_id --day 2024-04-01 --previous yesterday.csv
 ```
 
@@ -161,6 +161,18 @@ gives fewer rules (the grid's generation-by-fuel sum holds on 82% of rows). Rule
 summer (all grid false alarms are of this kind): learn from history that covers the seasons you will check, and drop
 rules that turn out to be seasonal. Order rules between unrelated columns (`delay <= distance`) are harmless noise;
 `--skip order` removes them.
+
+## Reporting a problem
+
+batchgate runs on your machine and sends nothing anywhere, so a problem reaches us only if you report it. Please
+open an issue at https://github.com/mkirshad/batchgate/issues and include the output of:
+
+```bash
+batchgate info rules.json     # versions, and counts from the rules file: no column names, no values
+```
+
+On the command line a blocked batch exits with 1. Anything that stops the check from running (a file not found, a
+wrong option, an unexpected error) exits with 2 and says why, so a pipeline can tell the two apart.
 
 ## Similar tools
 

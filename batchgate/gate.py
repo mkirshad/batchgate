@@ -129,6 +129,9 @@ class Gate:
 
     def drop(self, *numbers):
         """Remove rules by their number in describe() (1 = first). Returns the removed rules' texts."""
+        bad = [n for n in numbers if not 1 <= n <= len(self.rules)]
+        if bad:
+            raise ValueError("no rule number %s: there are %d rules" % (", ".join(map(str, bad)), len(self.rules)))
         gone = [R.describe(self.rules[n - 1]) for n in numbers]
         self.rules = [r for i, r in enumerate(self.rules, 1) if i not in numbers]
         return gone

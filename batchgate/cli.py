@@ -7,18 +7,30 @@
   batchgate drop  rules.json 4 7
   batchgate check new.csv -r rules.json [--ref NAME=table.csv:COLUMN ...] [--day 2024-04-01] [--rules-only]
                   [--previous yesterday.csv]
+  batchgate info  [rules.json]
 
-`check` exits with 1 when the batch should be blocked, 0 when it passes (so it can stop a pipeline step).
+`check` exits with 1 when the batch should be blocked, 0 when it passes (so it can stop a pipeline step). Any
+command exits with 2 when it could not do its work (a file not found, a wrong option, an unexpected error), so a
+pipeline can tell a blocked batch from a check that failed to run.
+
+batchgate sends nothing anywhere. `info` prints the versions in use and, for a rules file, counts only (no column
+names, no values), ready to paste into a bug report.
 """
 import argparse
+import json
+import platform
 import sys
+import traceback
 import warnings
+from collections import Counter
 
 import pandas as pd
 
 from . import added as A
 from . import rules as R
 from .gate import Gate
+
+ISSUES = "https://github.com/mkirshad/batchgate/issues"
 
 
 def _parse_dates(df):
@@ -53,12 +65,59 @@ def refs_from(args):
         name, _, rest = spec.partition("=")
         path, _, col = rest.rpartition(":")
         if not (name and path and col):
-            sys.exit("--ref must look like NAME=table.csv:COLUMN")
-        out[name] = set(read(path, dates=False)[col].dropna().tolist())
+            raise ValueError("--ref must look like NAME=table.csv:COLUMN")
+        table = read(path, dates=False)
+        if col not in table.columns:
+            raise ValueError("--ref %s: %s has no column %s" % (name, path, col))
+        out[name] = set(table[col].dropna().tolist())
     return out
 
 
+def info(path=None):
+    """Lines for a bug report: versions, and for a rules file counts only (no column names, no values)."""
+    from . import __version__
+    import numpy
+    lines = ["batchgate %s" % __version__,
+             "python %s on %s" % (platform.python_version(), platform.platform()),
+             "pandas %s, numpy %s" % (pd.__version__, numpy.__version__)]
+    try:
+        import pyarrow
+        lines.append("pyarrow %s" % pyarrow.__version__)
+    except ImportError:
+        lines.append("pyarrow not installed")
+    if path:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        g = Gate.load(path)
+        kinds = Counter(r["type"] for r in g.rules)
+        lines.append("rules file: format %s, %d rules (%s)" % (
+            d.get("format"), len(g.rules), ", ".join("%s %d" % kv for kv in sorted(kinds.items())) or "none"))
+        lines.append("checks stored: %s" % (", ".join(sorted(g.added)) or "none"))
+        if g.drift is not None:
+            lines.append("drift log: %d metrics on %d columns" % (len(g.drift.mu), len(g.drift.cols) + len(g.drift.extra)))
+        if "resend_hash" in g.added:
+            lines.append("resend_hash: %d past batches" % len(g.added["resend_hash"]["samples"]))
+        lines.append("reference tables: %d; drift_warn %s, drift_block %s" % (len(g.ref_names), g.drift_warn, g.drift_block))
+    lines.append("(no column names or data values are shown)")
+    return lines
+
+
 def main(argv=None):
+    """Run the command line. Returns the exit code: 0 pass or done, 1 batch blocked, 2 could not do the work."""
+    try:
+        return _run(argv)
+    except (ValueError, OSError) as e:                   # a wrong option, too little history, a file not found
+        print("batchgate: %s" % e, file=sys.stderr)
+        return 2
+    except Exception:                                    # not expected: show it and say where to report it
+        traceback.print_exc()
+        print("\nbatchgate: this error was not expected and may be a bug. Please report it at %s\n"
+              "with the lines above and the output of `batchgate info` (it shows versions and counts only, "
+              "no column names or values)." % ISSUES, file=sys.stderr)
+        return 2
+
+
+def _run(argv=None):
     ap = argparse.ArgumentParser(prog="batchgate", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser("fit", help="learn rules from past batches and freeze them in a file")
@@ -82,12 +141,20 @@ def main(argv=None):
     d = sub.add_parser("drop", help="remove rules from a rules file by their number in `show`")
     d.add_argument("rules")
     d.add_argument("numbers", nargs="+", type=int)
+    i = sub.add_parser("info", help="versions and, for a rules file, counts only: paste it into a bug report")
+    i.add_argument("rules", nargs="?")
     a = ap.parse_args(argv)
+
+    if a.cmd == "info":
+        print("\n".join(info(a.rules)))
+        return 0
 
     if a.cmd == "fit":
         frames = [read(p) for p in a.files]
         if a.split_by:
             df = pd.concat(frames, ignore_index=True)
+            if a.split_by not in df.columns:
+                raise ValueError("--split-by: the history has no column %s" % a.split_by)
             df[a.split_by] = pd.to_datetime(df[a.split_by])
             hist = [(d, g.reset_index(drop=True)) for d, g in df.groupby(df[a.split_by].dt.normalize())]
         else:
