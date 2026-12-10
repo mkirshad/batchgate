@@ -277,6 +277,8 @@ def text_dates(df):
 
 
 def fit_resend(hist, cols):
+    if not cols:                                                # only date columns: nothing to tell a row by
+        return None
     H = [_hashes(df, cols, FORM) for _, df in hist]
     rng = np.random.default_rng(0)
     samples = [np.sort(h if len(h) <= SAMPLE else rng.choice(h, SAMPLE, replace=False)) for h in H]
@@ -296,7 +298,7 @@ def fit_resend(hist, cols):
 
 
 def check_resend(st, df, previous=None):
-    if any(c not in df.columns for c in st["cols"]) or not len(df):
+    if not st["cols"] or any(c not in df.columns for c in st["cols"]) or not len(df):
         return []
     form = st.get("form", 1)
     h = _hashes(df, st["cols"], form)

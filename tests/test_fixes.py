@@ -458,6 +458,66 @@ def test_cli_messages_for_a_missing_parquet_reader_and_a_newer_rules_file(files,
     assert "batchgate[parquet]" in err and "may be a bug" not in err
 
 
+# ---------------------------------------------------------------- found when the code of 0.4.0 was reviewed
+
+def test_a_previous_batch_with_a_repeated_column_name_is_refused(gate, good):
+    twice = pd.concat([good, good[["net"]]], axis=1)
+    with pytest.raises(ValueError, match="column names"):
+        gate.check(good, DAY, REFS, previous=twice)
+
+
+def test_a_table_of_date_columns_only_has_no_rows_to_recognise():
+    def stamps(day, seed):
+        seconds = np.random.default_rng(seed).integers(0, 86400, 300)
+        return pd.DataFrame({"seen_at": pd.Timestamp(day) + pd.to_timedelta(seconds, unit="s")})
+    g = Gate.fit([(d, stamps(d, i)) for i, d in enumerate(pd.date_range("2024-01-01", periods=12))])
+    assert "resend_hash" not in g.added                       # dates are left out, and nothing else is there
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)        # and the check does not stumble over it
+        v = g.check(stamps("2024-02-01", 50), "2024-02-01", previous=stamps("2024-01-31", 49))
+    assert not v.block
+
+
+def test_cli_separator_of_two_characters_and_a_file_that_cannot_be_read(files, tmp_path, capsys):
+    text = files["good"].to_csv(index=False, lineterminator="\n")
+    (tmp_path / "good-bars.csv").write_text(text.replace(",", "||"), encoding="utf-8")
+    assert run(["check", str(tmp_path / "good-bars.csv")] + common(files, "--sep", "||")) == 0
+    (tmp_path / "blank-lines.csv").write_text("\n\n", encoding="utf-8")
+    capsys.readouterr()
+    assert run(["check", str(tmp_path / "blank-lines.csv")] + common(files)) == 2
+    err = capsys.readouterr().err
+    assert "blank-lines.csv" in err and "may be a bug" not in err      # it says which file
+
+
+def test_cli_fit_counts_the_batches_it_learned_from(files, tmp_path, capsys):
+    past = tmp_path / "past"
+    past.mkdir()
+    for p in sorted((files["dir"] / "past").glob("*.csv")):
+        (past / p.name).write_bytes(p.read_bytes())
+    (past / "2024-01-05.csv").write_bytes(b"")                 # one day's file came with nothing in it
+    assert run(["fit", str(past / "*.csv"), "-o", str(tmp_path / "r.json"), "--ref", files["ref"]]) == 0
+    shown = capsys.readouterr()
+    assert "from 11 batches" in shown.out and "empty" in shown.err
+
+
+def test_cli_a_query_changes_nothing_in_the_database(files, tmp_path, monkeypatch, capsys):
+    pytest.importorskip("sqlalchemy")
+    import sqlite3
+    path = tmp_path / "shop.db"
+    con = sqlite3.connect(path)
+    files["good"].assign(invoice_time=files["good"]["invoice_time"].astype(str)).to_sql("good", con, index=False)
+    con.commit()
+    con.close()
+    monkeypatch.setenv("BATCHGATE_TEST_DB2", "sqlite:///" + path.as_posix())
+    db = ["--db-env", "BATCHGATE_TEST_DB2"]
+    assert run(["check", "--sql", "delete from good"] + db + common(files)) == 2
+    assert "may be a bug" not in capsys.readouterr().err
+    assert run(["check", "--sql", "select * from good"] + db + common(files)) == 0     # every row is still there
+    con = sqlite3.connect(path)
+    assert con.execute("select count(*) from good").fetchone()[0] == len(files["good"])
+    con.close()
+
+
 # ---------------------------------------------------------------- the words
 
 def test_readme_changelog_and_ci_say_what_changed():

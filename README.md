@@ -114,7 +114,8 @@ batchgate check --sql "select * from staging_invoices" --db-env DB_URL -r rules.
 ```
 
 `--db-env` names the environment variable; the connection string is never printed or written to a report. NUMERIC
-columns are read as numbers.
+columns are read as numbers. The query is run as you typed it, inside a transaction that is rolled back; still, give
+batchgate a database user that can only read.
 
 **Examples.** [`examples/`](examples/) has a demo (`make_demo_data.py`), a check before a load in Python, an Airflow
 DAG, a nightly script that tells a blocked batch (exit 1) from a check that could not run (exit 2), and a GitHub

@@ -9,7 +9,8 @@ Added
 - Reading from a database: `batchgate check --sql "select ..." --db-env DB_URL` and
   `batchgate fit --sql "select ..." --db-env DB_URL --split-by DATE_COLUMN`, with the extra `batchgate[sql]`
   (SQLAlchemy). `--previous-sql` gives the batch accepted before. The connection string is read from the
-  environment variable and is never printed or written to a report.
+  environment variable and is never printed or written to a report. The query runs inside a transaction that is
+  rolled back, so it cannot change data.
 - A GitHub Action (`uses: mkirshad/batchgate@v0.4.0`): checks a file, writes the reports, adds the Markdown report to
   the job summary and sets the output `verdict` (`pass`, `block`, `error`).
 - `examples/`: demo data, a check before a load in Python, an Airflow DAG, a nightly script, a GitHub workflow.

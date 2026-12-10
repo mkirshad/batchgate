@@ -129,7 +129,7 @@ def _tidy(df):
 
 def _check_names(df, what):
     bad = [c for c in df.columns if not isinstance(c, str)]
-    twice = sorted({c for c in df.columns if list(df.columns).count(c) > 1}, key=str)
+    twice = list(dict.fromkeys(df.columns[df.columns.duplicated()]))
     if bad or twice:
         raise ValueError("column names must be text and must not repeat: %s has %s" % (
             what, "; ".join(x for x in ("names that are not text: %s" % ", ".join(map(repr, bad)) if bad else "",
@@ -298,6 +298,8 @@ class Gate:
         if missing:
             raise ValueError("reference tables needed for checking: %s" % ", ".join(missing))
         _check_names(df, "the batch")
+        if previous is not None:
+            _check_names(previous, "the previous batch")
         if len(df) == 0:
             return Verdict(True, ["the batch is empty"])
         day = None if day is None else as_day(day)

@@ -30,6 +30,7 @@ import glob
 import json
 import os
 import platform
+import re
 import sys
 import traceback
 import warnings
@@ -80,10 +81,15 @@ def read(path, dates=True, sep=None, decimal=None, encoding=None):
             df = pd.read_json(path, lines=p.endswith(".jsonl"), encoding=encoding)
         else:
             sep = _sep(sep) if sep else ("\t" if p.endswith(".tsv") else ",")
-            df = pd.read_csv(path, low_memory=False, sep=sep, decimal=decimal or ".", encoding=encoding)
+            if len(sep) == 1:
+                df = pd.read_csv(path, low_memory=False, sep=sep, decimal=decimal or ".", encoding=encoding)
+            else:                                        # the fast reader takes one character only
+                df = pd.read_csv(path, engine="python", sep=re.escape(sep), decimal=decimal or ".", encoding=encoding)
     except UnicodeDecodeError:
         raise ValueError("%s is not %s text: give its encoding, for example --encoding latin-1"
                          % (path, encoding or "UTF-8")) from None
+    except (pd.errors.EmptyDataError, pd.errors.ParserError) as e:
+        raise ValueError("%s could not be read: %s" % (path, e)) from None
     return _parse_dates(df) if dates else df
 
 
@@ -135,8 +141,12 @@ def query(sql, env):
         engine = sqlalchemy.create_engine(url)
         try:
             with engine.connect() as con:
-                result = con.execute(sqlalchemy.text(sql))
-                cols, rows = list(result.keys()), [tuple(r) for r in result.fetchall()]
+                tx = con.begin()
+                try:
+                    result = con.execute(sqlalchemy.text(sql))
+                    cols, rows = list(result.keys()), [tuple(r) for r in result.fetchall()]
+                finally:
+                    tx.rollback()                        # a query is only read from: nothing it did is kept
         finally:
             engine.dispose()
     except Exception as e:                               # a database that says no is not a bug of batchgate
@@ -357,7 +367,8 @@ def _fit(a):
     g = Gate.fit(hist, refs_from(a), skip=[x for x in a.skip.split(",") if x],
                  kinds={x: "numeric" for x in a.numeric.split(",") if x}, add=[x for x in a.add.split(",") if x])
     g.save(a.out)
-    print("%d rules learned from %d batches -> %s" % (len(g.rules), len(hist), a.out))
+    used = sum(1 for h in hist if len(h[1] if isinstance(h, tuple) else h))      # empty ones were left out
+    print("%d rules learned from %d batches -> %s" % (len(g.rules), used, a.out))
     for line in g.describe_columns():
         print(line)
     return 0
