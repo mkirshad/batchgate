@@ -274,6 +274,37 @@ def test_database_options_that_do_not_fit_are_refused(files, db, tmp_path, capsy
     assert not (tmp_path / "x.json").exists()
 
 
+def test_decimal_columns_from_a_database_are_read_as_numbers(files, db, tmp_path, capsys, monkeypatch):
+    """PostgreSQL and MySQL give NUMERIC columns as decimal.Decimal. Read as they come they would be text keys:
+    no sum rule would be learned and no amount watched. They must be read as numbers, like the same file."""
+    from decimal import Decimal
+    money = ("net", "tax", "shipping", "total")
+    sqlite3.register_converter("DECIMAL", lambda b: Decimal(b.decode()))         # used only with detect_types=1
+    path = tmp_path / "money.db"
+    con = sqlite3.connect(path)
+    for name in ("hist", "bad"):
+        df = files["frames"][name]
+        df = df.assign(invoice_time=df["invoice_time"].dt.strftime("%Y-%m-%d %H:%M:%S"))
+        df.to_sql(name, con, index=False, dtype={c: "DECIMAL(12,2)" for c in money})
+    con.commit()
+    con.close()
+    url = "sqlite:///" + path.as_posix() + "?detect_types=1"
+    import sqlalchemy
+    with sqlalchemy.create_engine(url).connect() as c:                            # the test itself: Decimal does arrive
+        assert isinstance(c.execute(sqlalchemy.text("select net from hist")).fetchone()[0], Decimal)
+    monkeypatch.setenv(ENV, url)
+    rules = str(tmp_path / "money-rules.json")
+    assert run(["fit", "--sql", "select * from hist", "--db-env", ENV, "--split-by", "invoice_time", "-o", rules,
+                "--ref", files["ref"]]) == 0
+    shown = Gate.load(rules).describe()
+    assert any("total = net + tax + shipping" in line for line in shown)
+    assert shown == Gate.load(files["rules"]).describe()                          # the same rules as from the file
+    capsys.readouterr()
+    assert run(["check", "--sql", "select * from bad", "--db-env", ENV, "-r", rules, "--ref", files["ref"],
+                "--day", DAY]) == 1
+    assert "total = net + tax + shipping" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("case", ["query", "place", "dialect", "echo"])
 def test_the_connection_string_is_never_shown(files, db, tmp_path, capsys, monkeypatch, case):
     url, secret = {"query": (db, "s3cr3t-place"),
