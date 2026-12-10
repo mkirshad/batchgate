@@ -1,0 +1,51 @@
+name: action
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  try:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Make the demo data and its rules
+        run: |
+          pip install .
+          python examples/make_demo_data.py demo
+          batchgate fit demo/history.csv --split-by invoice_time -o demo/rules.json --ref stores=demo/stores.csv:store_id
+
+      - name: A good batch passes
+        id: good
+        uses: ./
+        with:
+          file: demo/good.csv
+          rules: demo/rules.json
+          day: "2024-03-31"
+          refs: stores=demo/stores.csv:store_id
+          report: demo/good-report.json
+
+      - name: A bad batch is blocked
+        id: bad
+        continue-on-error: true
+        uses: ./
+        with:
+          file: demo/bad.csv
+          rules: demo/rules.json
+          day: "2024-03-31"
+          refs: stores=demo/stores.csv:store_id
+          report: demo/bad-report.json
+
+      - name: The verdicts are as expected
+        env:
+          GOOD: ${{ steps.good.outputs.verdict }}
+          BAD_OUTCOME: ${{ steps.bad.outcome }}
+        run: |
+          test "$GOOD" = pass
+          test "$BAD_OUTCOME" = failure
+          python -c "import json; r = json.load(open('demo/bad-report.json')); assert r['verdict'] == 'block', r"
+          test -s demo/good-report.md && test -s demo/bad-report.md

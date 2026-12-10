@@ -1,0 +1,28 @@
+# Check each new data file with the batchgate GitHub Action.
+# Copy to .github/workflows/ in your repository and change the paths. The rules file was made with `batchgate fit`.
+name: check data
+on:
+  pull_request:
+    paths: ["data/incoming/**"]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the batch
+        id: gate
+        uses: mkirshad/batchgate@v0.4.0
+        with:
+          file: data/incoming/invoices.csv
+          rules: data/rules/invoices.json
+          refs: |
+            stores=data/stores.csv:store_id
+          report: batchgate-report.json
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: batchgate-report
+          path: batchgate-report.*
