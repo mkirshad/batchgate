@@ -27,6 +27,7 @@ BLOCK: 1 rule(s) clearly broken
 ```bash
 pip install batchgate              # needs pandas and numpy
 pip install "batchgate[parquet]"   # also reads .parquet files
+pip install "batchgate[sql]"       # also reads from a database (SQLAlchemy)
 ```
 
 ## Use
@@ -43,6 +44,11 @@ batchgate drop rules.json 12       # remove a rule you do not want
 batchgate check today.csv -r rules.json --ref stores=stores.csv:store_id --day 2024-04-01 --previous yesterday.csv
 ```
 
+`fit` takes one file per batch (a pattern such as `"past/*.csv"` is expanded, oldest name first), or one file with
+`--split-by`. CSV files written with another separator, decimal mark or encoding are read with `--sep ";"` (or
+`--sep tab`), `--decimal ","` and `--encoding latin-1`; `.tsv` files are read with tabs. `--day` may carry a time,
+as a scheduler gives it: only the date counts. `batchgate --version` prints the version.
+
 From Python:
 
 ```python
@@ -57,8 +63,70 @@ if verdict.block:
     raise RuntimeError(str(verdict))
 ```
 
-Use at least 5 past batches; 30 or more, covering the seasons you will check, is better. Learning takes a minute or
-two on tables with a few dozen columns and 100,000 rows per batch; checking a batch takes under a second.
+Use at least 5 past batches; 30 or more, covering the seasons you will check, is better (`fit` warns under 10:
+drift is noisy with so few). Learning takes a minute or two on tables with a few dozen columns and 100,000 rows per
+batch; checking a batch takes under a second.
+
+`fit` says how it read each column (here on the demo data of [`examples/`](examples/)):
+
+```
+$ batchgate fit demo/history.csv --split-by invoice_time -o demo/rules.json --ref stores=demo/stores.csv:store_id
+25 rules learned from 30 batches -> demo/rules.json
+amounts: net, tax, shipping, total
+codes:   store, region, channel, exempt
+keys:    invoice_id
+dates:   invoice_time
+whole numbers read as codes or keys, not amounts: invoice_id, store, exempt. If some are amounts, fit again with kinds={"name": "numeric"} (command line: --numeric name)
+```
+
+Whole numbers are read as codes or keys, so amounts in whole rupees or cents take part in no sum rule until you name
+them: `Gate.fit(..., kinds={"amount": "numeric"})` or `--numeric amount`. `gate.kinds` and `gate.describe_columns()`
+give the same in Python.
+
+## In a pipeline
+
+**A report file.** `batchgate check ... --report out.json --report out.md` writes the verdict as JSON (for logs and
+tickets) and as Markdown (for a GitHub job summary). When the check could not run, the report says why. In Python,
+`verdict.to_dict()` gives the same JSON.
+
+**The GitHub Action.**
+
+```yaml
+- uses: mkirshad/batchgate@v0.4.0
+  with:
+    file: data/incoming/invoices.csv
+    rules: data/rules/invoices.json
+    refs: |
+      stores=data/stores.csv:store_id
+```
+
+The step fails when the batch is blocked or the check could not run, adds the report to the job summary and sets the
+output `verdict` (`pass`, `block` or `error`). Other inputs: `day`, `previous`, `rules-only`, `report`,
+`python-version`.
+
+**A database.** With `pip install "batchgate[sql]"`:
+
+```bash
+export DB_URL="postgresql://user:password@host/shop"       # the connection string stays in the environment
+batchgate fit   --sql "select * from invoices where invoice_time < '2024-04-01'" --db-env DB_URL --split-by invoice_time -o rules.json
+batchgate check --sql "select * from staging_invoices" --db-env DB_URL -r rules.json --day 2024-04-01 \
+                --previous-sql "select * from invoices where invoice_time >= '2024-03-31'"
+```
+
+`--db-env` names the environment variable; the connection string is never printed or written to a report. NUMERIC
+columns are read as numbers. The query is run as you typed it, inside a transaction that is rolled back; still, give
+batchgate a database user that can only read.
+
+**Examples.** [`examples/`](examples/) has a demo (`make_demo_data.py`), a check before a load in Python, an Airflow
+DAG, a nightly script that tells a blocked batch (exit 1) from a check that could not run (exit 2), and a GitHub
+workflow.
+
+## When to fit again
+
+The rules and the drift log are frozen when you fit: checked batches never change them. As volumes grow, clean
+batches drift away from the log (more rows, more distinct values) and one day an ordinary batch is blocked on drift
+alone. Fit again on recent history every month or two, when volumes change, or when you add a column. Keep the old
+rules file until the new one has passed a few days of clean batches.
 
 ## Rules it looks for
 
@@ -107,6 +175,8 @@ BLOCK: 1 rule(s) clearly broken
   columns to be real dates: `fit` warns if a column holds dates as text. If rows normally repeat between batches
   (a third or more), it switches itself off and `fit` says so.
 - Rules files written by 0.1 and 0.2 still load; they run without these checks until you fit again.
+- Batches are never blocked by notes: values a little under their past share (`presence`), columns the batch has and
+  history did not, infinite values in number columns.
 
 Controls:
 
@@ -170,6 +240,9 @@ open an issue at https://github.com/mkirshad/batchgate/issues and include the ou
 ```bash
 batchgate info rules.json     # versions, and counts from the rules file: no column names, no values
 ```
+
+`batchgate info` shows no column name and no value. The rules file itself does hold real values (allowed codes,
+key-to-value pairs, column names): share it only where your data may go.
 
 On the command line a blocked batch exits with 1. Anything that stops the check from running (a file not found, a
 wrong option, an unexpected error) exits with 2 and says why, so a pipeline can tell the two apart.

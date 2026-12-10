@@ -1,24 +1,36 @@
 """Command line.
 
   batchgate fit   past1.csv past2.csv ... -o rules.json [--ref NAME=table.csv:COLUMN ...]
+  batchgate fit   "past/*.csv" -o rules.json            (the pattern is expanded here, also on Windows)
   batchgate fit   all_history.parquet --split-by DATE_COLUMN -o rules.json [--skip order] [--numeric qty,units]
                   [--add presence,unit_signature]
+  batchgate fit   --sql "select ..." --db-env DB_URL --split-by DATE_COLUMN -o rules.json
   batchgate show  rules.json
   batchgate drop  rules.json 4 7
   batchgate check new.csv -r rules.json [--ref NAME=table.csv:COLUMN ...] [--day 2024-04-01] [--rules-only]
-                  [--previous yesterday.csv]
+                  [--previous yesterday.csv] [--report out.json] [--report out.md]
+  batchgate check --sql "select ..." --db-env DB_URL -r rules.json [--previous-sql "select ..."]
   batchgate info  [rules.json]
+
+CSV files: --sep (";" or "tab"), --decimal (","), --encoding (latin-1); a .tsv file is read with tabs.
 
 `check` exits with 1 when the batch should be blocked, 0 when it passes (so it can stop a pipeline step). Any
 command exits with 2 when it could not do its work (a file not found, a wrong option, an unexpected error), so a
-pipeline can tell a blocked batch from a check that failed to run.
+pipeline can tell a blocked batch from a check that failed to run. --report writes the verdict to a file (.json or
+.md), also when the check could not run.
+
+--sql reads from a database (pip install "batchgate[sql]"). The connection string is read from the environment
+variable named by --db-env, and is never printed or written to a report.
 
 batchgate sends nothing anywhere. `info` prints the versions in use and, for a rules file, counts only (no column
 names, no values), ready to paste into a bug report.
 """
 import argparse
+import glob
 import json
+import os
 import platform
+import re
 import sys
 import traceback
 import warnings
@@ -28,9 +40,10 @@ import pandas as pd
 
 from . import added as A
 from . import rules as R
-from .gate import Gate
+from .gate import Gate, as_day
 
 ISSUES = "https://github.com/mkirshad/batchgate/issues"
+ENDINGS = (".json", ".md")
 
 
 def _parse_dates(df):
@@ -48,15 +61,97 @@ def _parse_dates(df):
     return df
 
 
-def read(path, dates=True):
-    p = path.lower()
-    if p.endswith(".parquet"):
-        return pd.read_parquet(path)
-    if p.endswith(".json") or p.endswith(".jsonl"):
-        df = pd.read_json(path, lines=p.endswith(".jsonl"))
-    else:
-        df = pd.read_csv(path, low_memory=False)
+def _sep(sep):
+    """--sep tab, and \\t as typed, mean a tab."""
+    return "\t" if sep in ("tab", "\\t", "\t") else sep
+
+
+def read(path, dates=True, sep=None, decimal=None, encoding=None):
+    """A batch from a file. A file of 0 bytes is an empty batch. sep, decimal, encoding: for CSV files."""
+    p = str(path).lower()
+    if os.path.isfile(path) and os.path.getsize(path) == 0:
+        return pd.DataFrame()
+    try:
+        if p.endswith(".parquet"):
+            try:
+                return pd.read_parquet(path)
+            except ImportError:
+                raise ValueError('%s: reading .parquet files needs pyarrow: pip install "batchgate[parquet]"' % path) from None
+        if p.endswith(".json") or p.endswith(".jsonl"):
+            df = pd.read_json(path, lines=p.endswith(".jsonl"), encoding=encoding)
+        else:
+            sep = _sep(sep) if sep else ("\t" if p.endswith(".tsv") else ",")
+            if len(sep) == 1:
+                df = pd.read_csv(path, low_memory=False, sep=sep, decimal=decimal or ".", encoding=encoding)
+            else:                                        # the fast reader takes one character only
+                df = pd.read_csv(path, engine="python", sep=re.escape(sep), decimal=decimal or ".", encoding=encoding)
+    except UnicodeDecodeError:
+        raise ValueError("%s is not %s text: give its encoding, for example --encoding latin-1"
+                         % (path, encoding or "UTF-8")) from None
+    except (pd.errors.EmptyDataError, pd.errors.ParserError) as e:
+        raise ValueError("%s could not be read: %s" % (path, e)) from None
     return _parse_dates(df) if dates else df
+
+
+def _reader(a):
+    return dict(sep=getattr(a, "sep", None), decimal=getattr(a, "decimal", None), encoding=getattr(a, "encoding", None))
+
+
+def _expand(paths):
+    """File names as given; a pattern such as past/*.csv is expanded here (cmd and PowerShell do not), names sorted."""
+    out = []
+    for p in paths:
+        if any(ch in p for ch in "*?[") and not os.path.exists(p):
+            found = sorted(glob.glob(p))
+            if not found:
+                raise ValueError("no file matches %s" % p)
+            out += found
+        else:
+            out.append(p)
+    return out
+
+
+def _scrub(text, url):
+    """The error text with the connection string, and each part of it, taken out."""
+    parts = [url]
+    try:
+        from sqlalchemy.engine import make_url
+        u = make_url(url)
+        parts += [u.render_as_string(hide_password=False), str(u), u.password, u.host, u.username, u.database]
+        if u.database:
+            parts += [os.path.normpath(u.database), u.database.replace("/", "\\")]
+    except Exception:
+        pass
+    for x in sorted({str(x) for x in parts if x and len(str(x)) >= 3}, key=len, reverse=True):
+        text = text.replace(x, "***")
+    return text
+
+
+def query(sql, env):
+    """Rows of a query, read with the connection's own execute. env: the environment variable holding the connection
+    string, which never appears in what is printed or written."""
+    try:
+        import sqlalchemy
+    except ImportError:
+        raise ValueError('--sql needs SQLAlchemy: pip install "batchgate[sql]"') from None
+    url = os.environ.get(env)
+    if not url:
+        raise ValueError("the environment variable %s is not set: it should hold the database connection string" % env)
+    try:
+        engine = sqlalchemy.create_engine(url)
+        try:
+            with engine.connect() as con:
+                tx = con.begin()
+                try:
+                    result = con.execute(sqlalchemy.text(sql))
+                    cols, rows = list(result.keys()), [tuple(r) for r in result.fetchall()]
+                finally:
+                    tx.rollback()                        # a query is only read from: nothing it did is kept
+        finally:
+            engine.dispose()
+    except Exception as e:                               # a database that says no is not a bug of batchgate
+        raise ValueError("the database did not answer the query: %s" % _scrub("%s: %s" % (type(e).__name__, e), url)) from None
+    return pd.DataFrame.from_records(rows, columns=cols, coerce_float=True)   # decimal.Decimal -> numbers
 
 
 def refs_from(args):
@@ -66,7 +161,7 @@ def refs_from(args):
         path, _, col = rest.rpartition(":")
         if not (name and path and col):
             raise ValueError("--ref must look like NAME=table.csv:COLUMN")
-        table = read(path, dates=False)
+        table = read(path, dates=False, **_reader(args))
         if col not in table.columns:
             raise ValueError("--ref %s: %s has no column %s" % (name, path, col))
         out[name] = set(table[col].dropna().tolist())
@@ -102,26 +197,100 @@ def info(path=None):
     return lines
 
 
+# ---------------------------------------------------------------- reports
+
+def markdown(r):
+    """A report as Markdown, fit for a GitHub job summary."""
+    if r["verdict"] == "error":
+        return "# batchgate: ERROR\n\n%s\n" % r["error"]
+    lines = ["# batchgate: %s" % r["verdict"].upper(), ""]
+    c = r.get("checked")
+    if c:
+        lines += ["Checked %s against %s%s, %d rows." % (c["batch"], c["rules"], ", day %s" % c["day"] if c["day"] else "",
+                                                          c["rows"]), ""]
+    if r["reasons"]:
+        lines += ["- %s" % x for x in r["reasons"]] + [""]
+    if r["breaks"]:
+        lines += ["| level | rule | rows | history | check |", "|---|---|---:|---:|---|"]
+        for b in r["breaks"]:
+            tol = ("at least %.2f%%" if b["floor"] else "at most %.2f%%") % (100 * b["tolerance"])
+            lines.append("| %s | %s | %.2f%% | %s | %s |" % (b["level"], b["rule"].replace("|", "\\|"), 100 * b["rate"],
+                                                             tol, b["source"]))
+        lines.append("")
+    if r["drift"]["metric"]:
+        lines.append("Drift: largest z %.1f on %s." % (r["drift"]["z"], r["drift"]["metric"]))
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _report_paths(paths):
+    """--report paths, refused before anything is read unless each ends in .json or .md."""
+    for p in paths or []:
+        if os.path.splitext(p)[1].lower() not in ENDINGS:
+            raise ValueError("--report %s: the file name must end in .json or .md" % p)
+    return list(paths or [])
+
+
+def write_reports(paths, r):
+    for p in paths:
+        folder = os.path.dirname(os.path.abspath(p))
+        os.makedirs(folder, exist_ok=True)
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
+            if p.lower().endswith(".json"):
+                json.dump(r, f, indent=1, ensure_ascii=False)
+                f.write("\n")
+            else:
+                f.write(markdown(r))
+
+
+def _error_reports(state, text):
+    """When the check could not run, each valid report path still gets a report that says why."""
+    from . import __version__
+    if state.get("reports"):
+        try:
+            write_reports(state["reports"], {"batchgate": __version__, "verdict": "error", "block": None, "error": text})
+        except Exception as e:                           # the report itself could not be written: say so, go on
+            print("batchgate: the report could not be written: %s" % e, file=sys.stderr)
+
+
+def _show_warning(message, category, filename, lineno, file=None, line=None):
+    print("batchgate: warning: %s" % message, file=sys.stderr)
+
+
+# ---------------------------------------------------------------- the commands
+
 def main(argv=None):
     """Run the command line. Returns the exit code: 0 pass or done, 1 batch blocked, 2 could not do the work."""
-    try:
-        return _run(argv)
-    except (ValueError, OSError) as e:                   # a wrong option, too little history, a file not found
-        print("batchgate: %s" % e, file=sys.stderr)
-        return 2
-    except Exception:                                    # not expected: show it and say where to report it
-        traceback.print_exc()
-        print("\nbatchgate: this error was not expected and may be a bug. Please report it at %s\n"
-              "with the lines above and the output of `batchgate info` (it shows versions and counts only, "
-              "no column names or values)." % ISSUES, file=sys.stderr)
-        return 2
+    state = {}
+    with warnings.catch_warnings():
+        warnings.showwarning = _show_warning
+        try:
+            return _run(argv, state)
+        except (ValueError, OSError) as e:               # a wrong option, too little history, a file not found
+            print("batchgate: %s" % e, file=sys.stderr)
+            _error_reports(state, str(e))
+            return 2
+        except Exception as e:                           # not expected: show it and say where to report it
+            traceback.print_exc()
+            print("\nbatchgate: this error was not expected and may be a bug. Please report it at %s\n"
+                  "with the lines above and the output of `batchgate info` (it shows versions and counts only, "
+                  "no column names or values)." % ISSUES, file=sys.stderr)
+            _error_reports(state, "%s: %s" % (type(e).__name__, e))
+            return 2
 
 
-def _run(argv=None):
+def _csv_options(p):
+    p.add_argument("--sep", help='CSV separator, e.g. ";" or "tab" (a .tsv file is read with tabs unasked)')
+    p.add_argument("--decimal", help='decimal mark in CSV files, e.g. ","')
+    p.add_argument("--encoding", help="text encoding of CSV files, e.g. latin-1 (default UTF-8)")
+
+
+def _parser():
+    from . import __version__
     ap = argparse.ArgumentParser(prog="batchgate", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version="batchgate %s" % __version__)
     sub = ap.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser("fit", help="learn rules from past batches and freeze them in a file")
-    f.add_argument("files", nargs="+")
+    f.add_argument("files", nargs="*", help="past batches, one file each, or one file with --split-by; patterns allowed")
     f.add_argument("-o", "--out", required=True)
     f.add_argument("--split-by", help="date/time column: one batch per calendar day of it")
     f.add_argument("--ref", action="append", help="reference table NAME=path:COLUMN")
@@ -129,13 +298,21 @@ def _run(argv=None):
                    + ", ".join(R.KINDS + A.DEFAULT))
     f.add_argument("--add", default="", help="experimental checks to switch on, comma separated: " + ", ".join(A.EXPERIMENTAL))
     f.add_argument("--numeric", default="", help="whole-number columns to treat as amounts (for sums and order rules)")
+    f.add_argument("--sql", help="read history from a database with this query (needs --db-env and --split-by)")
+    f.add_argument("--db-env", help="environment variable holding the database connection string")
+    _csv_options(f)
     c = sub.add_parser("check", help="check one new batch against frozen rules")
-    c.add_argument("file")
+    c.add_argument("file", nargs="?")
     c.add_argument("-r", "--rules", required=True)
-    c.add_argument("--day", help="the batch's day, enables the date-equals-batch-day rules")
+    c.add_argument("--day", help="the batch's day, enables the date-equals-batch-day rules (a time is ignored)")
     c.add_argument("--ref", action="append", help="reference table NAME=path:COLUMN")
     c.add_argument("--rules-only", action="store_true", help="never block on drift alone, only on broken rules")
     c.add_argument("--previous", help="the batch accepted before this one: catches the same file delivered again")
+    c.add_argument("--report", action="append", help="write the verdict to this file, .json or .md (may be repeated)")
+    c.add_argument("--sql", help="read the batch from a database with this query (needs --db-env)")
+    c.add_argument("--previous-sql", help="read the batch accepted before this one with this query")
+    c.add_argument("--db-env", help="environment variable holding the database connection string")
+    _csv_options(c)
     s = sub.add_parser("show", help="list the rules in a rules file, numbered")
     s.add_argument("rules")
     d = sub.add_parser("drop", help="remove rules from a rules file by their number in `show`")
@@ -143,27 +320,17 @@ def _run(argv=None):
     d.add_argument("numbers", nargs="+", type=int)
     i = sub.add_parser("info", help="versions and, for a rules file, counts only: paste it into a bug report")
     i.add_argument("rules", nargs="?")
-    a = ap.parse_args(argv)
+    return ap
+
+
+def _run(argv, state):
+    a = _parser().parse_args(argv)
 
     if a.cmd == "info":
         print("\n".join(info(a.rules)))
         return 0
-
     if a.cmd == "fit":
-        frames = [read(p) for p in a.files]
-        if a.split_by:
-            df = pd.concat(frames, ignore_index=True)
-            if a.split_by not in df.columns:
-                raise ValueError("--split-by: the history has no column %s" % a.split_by)
-            df[a.split_by] = pd.to_datetime(df[a.split_by])
-            hist = [(d, g.reset_index(drop=True)) for d, g in df.groupby(df[a.split_by].dt.normalize())]
-        else:
-            hist = frames
-        g = Gate.fit(hist, refs_from(a), skip=[x for x in a.skip.split(",") if x],
-                     kinds={x: "numeric" for x in a.numeric.split(",") if x}, add=[x for x in a.add.split(",") if x])
-        g.save(a.out)
-        print("%d rules learned from %d batches -> %s" % (len(g.rules), len(hist), a.out))
-        return 0
+        return _fit(a)
     if a.cmd == "show":
         print("\n".join(Gate.load(a.rules).describe()))
         return 0
@@ -173,12 +340,73 @@ def _run(argv=None):
             print("dropped:", text)
         g.save(a.rules)
         return 0
+    return _check(a, state)
+
+
+def _fit(a):
+    if a.sql:
+        if a.files:
+            raise ValueError("give past batches as files or as --sql, not both")
+        if not a.db_env:
+            raise ValueError("--sql needs --db-env NAME: the environment variable that holds the connection string")
+        if not a.split_by:
+            raise ValueError("fit --sql needs --split-by DATE_COLUMN: one batch per day of it")
+        frames = [_parse_dates(query(a.sql, a.db_env))]
+    else:
+        if not a.files:
+            raise ValueError("give past batches as files, or --sql with --db-env")
+        frames = [read(p, **_reader(a)) for p in _expand(a.files)]
+    if a.split_by:
+        df = pd.concat(frames, ignore_index=True)
+        if a.split_by not in df.columns:
+            raise ValueError("--split-by: the history has no column %s" % a.split_by)
+        df[a.split_by] = pd.to_datetime(df[a.split_by])
+        hist = [(d, g.reset_index(drop=True)) for d, g in df.groupby(df[a.split_by].dt.normalize())]
+    else:
+        hist = frames
+    g = Gate.fit(hist, refs_from(a), skip=[x for x in a.skip.split(",") if x],
+                 kinds={x: "numeric" for x in a.numeric.split(",") if x}, add=[x for x in a.add.split(",") if x])
+    g.save(a.out)
+    used = sum(1 for h in hist if len(h[1] if isinstance(h, tuple) else h))      # empty ones were left out
+    print("%d rules learned from %d batches -> %s" % (len(g.rules), used, a.out))
+    for line in g.describe_columns():
+        print(line)
+    return 0
+
+
+def _check(a, state):
+    from . import __version__
+    state["reports"] = _report_paths(a.report)          # refused before the batch is read
+    if (a.file is None) == (a.sql is None):
+        raise ValueError("give the batch as a file or as --sql, not both" if a.file else
+                         "give the batch to check: a file, or --sql with --db-env")
+    if (a.sql or a.previous_sql) and not a.db_env:
+        raise ValueError("--sql and --previous-sql need --db-env NAME: the environment variable that holds the "
+                         "connection string")
+    if a.previous and a.previous_sql:
+        raise ValueError("give the previous batch as --previous or as --previous-sql, not both")
+    day = as_day(a.day) if a.day else None
     g = Gate.load(a.rules)
     if a.rules_only:
         g.drift_block = None
-    v = g.check(read(a.file, dates=False), pd.Timestamp(a.day) if a.day else None, refs_from(a),
-                previous=read(a.previous, dates=False) if a.previous else None)
+    refs = refs_from(a)
+    df = query(a.sql, a.db_env) if a.sql else read(a.file, dates=False, **_reader(a))
+    if a.previous_sql:
+        previous = query(a.previous_sql, a.db_env)
+    elif a.previous:
+        previous = read(a.previous, dates=False, **_reader(a))
+    else:
+        previous = None
+    v = g.check(df, day, refs, previous=previous)
     print(v)
+    if g.schema and len(df) and not any(c in g.schema for c in df.columns):
+        print("batchgate: none of the columns of history are in this batch; if it is a CSV file, is its separator "
+              "right? (--sep)", file=sys.stderr)
+    r = {"batchgate": __version__,
+         "checked": {"batch": "sql" if a.sql else os.path.basename(a.file), "rules": os.path.basename(a.rules),
+                     "day": None if day is None else str(day.date()), "rows": int(len(df))}}
+    r.update(v.to_dict())
+    write_reports(state["reports"], r)
     return 1 if v.block else 0
 
 

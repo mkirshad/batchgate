@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.4.0
+
+Added
+- `batchgate check --report out.json` and `--report out.md` (may be given more than once): the verdict as a file,
+  for logs, tickets and GitHub job summaries. A report is written also when the check could not run (exit 2), saying
+  why. `Verdict.to_dict()` gives the same verdict as plain Python values.
+- Reading from a database: `batchgate check --sql "select ..." --db-env DB_URL` and
+  `batchgate fit --sql "select ..." --db-env DB_URL --split-by DATE_COLUMN`, with the extra `batchgate[sql]`
+  (SQLAlchemy). `--previous-sql` gives the batch accepted before. The connection string is read from the
+  environment variable and is never printed or written to a report. The query runs inside a transaction that is
+  rolled back, so it cannot change data.
+- A GitHub Action (`uses: mkirshad/batchgate@v0.4.0`): checks a file, writes the reports, adds the Markdown report to
+  the job summary and sets the output `verdict` (`pass`, `block`, `error`).
+- `examples/`: demo data, a check before a load in Python, an Airflow DAG, a nightly script, a GitHub workflow.
+- `Gate.kinds` and `Gate.describe_columns()`: how each column was read (amounts, codes, keys, dates). `batchgate fit`
+  prints it, with a hint when whole-number columns were read as codes or keys and so take part in no sum.
+- Notes that never block: columns the batch has and history did not; infinite values in number columns.
+- `batchgate --version`; `python -m batchgate`; `--sep`, `--decimal` and `--encoding` for CSV files (`.tsv` files are
+  read with tabs); `fit` expands a pattern such as `past/*.csv` itself, also in cmd and PowerShell.
+- `fit` warns when history has fewer than 10 past batches: drift is noisy with so few.
+
+Fixed
+- These four can change a verdict from 0.3.1:
+  - A batch sent again is recognised whatever the types of its whole-number columns. 0.3.1 hashed 7 and 7.0
+    differently, so with history fitted from one file with `--split-by` (which gives a column floats as soon as one
+    cell is empty on any day) an old batch sent again could pass. Rules files written by 0.3 keep their own hashing
+    and give the verdicts they gave. A rules file written by 0.4.0 should be read by 0.4.0 or later: 0.3 reads it but
+    does not recognise a batch sent again.
+  - A batch day that carries a time or a time zone (a scheduler's run time) blocked every batch. Only the date as
+    written counts now, in `check` and in the days of `fit`'s history.
+  - Time columns with a time zone: the batch-day rule was not learned, and a zoned column beside a plain one stopped
+    `fit`. The zone is dropped and the time as written is kept, in history as in the checked batch.
+  - `decimal.Decimal` columns (as databases give NUMERIC) were read as text keys, so no sum rule was learned. They
+    are read as numbers.
+- A column mixing numbers and text stopped `fit`; it is now a code column like any other.
+- Wrong inputs are refused with one plain line (exit 2 on the command line) instead of an error that asked for a
+  bug report: history that is not a list of batches, past batches with different columns, column names that are not
+  text or repeat, `kinds=` (or `--numeric`) naming a column history does not have or an unknown kind.
+- Empty past batches are left out, with a warning; the minimum of 5 counts batches with rows.
+- An empty batch prints one line, `BLOCK: the batch is empty`. A CSV file of 0 bytes is an empty batch.
+- Clear messages for a rules file written by a newer batchgate, a `.parquet` file with no reader installed, a file
+  that is not UTF-8, and a batch none of whose columns are in history (wrong `--sep`?).
+
 ## 0.3.1 (2026-12-07)
 
 Added

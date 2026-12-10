@@ -1,0 +1,92 @@
+name: batchgate check
+description: Check a data batch against rules learned from past batches; the step fails when the batch is blocked.
+author: Muhammad Kashif Irshad
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  file:
+    description: The batch to check (.csv, .tsv, .json, .jsonl or .parquet).
+    required: true
+  rules:
+    description: The rules file made with `batchgate fit`.
+    required: true
+  day:
+    description: The batch's day (YYYY-MM-DD); turns on the date-equals-batch-day rules.
+    required: false
+    default: ""
+  previous:
+    description: The batch accepted before this one; catches the same file delivered again.
+    required: false
+    default: ""
+  refs:
+    description: Reference tables, one NAME=path:COLUMN per line.
+    required: false
+    default: ""
+  rules-only:
+    description: '"true" never blocks on drift alone, only on broken rules.'
+    required: false
+    default: "false"
+  report:
+    description: Where to write the JSON report; a Markdown report is written beside it (.md) and added to the job summary.
+    required: false
+    default: batchgate-report.json
+  python-version:
+    description: The Python to install batchgate into.
+    required: false
+    default: "3.12"
+
+outputs:
+  verdict:
+    description: pass, block or error (the check could not run).
+    value: ${{ steps.check.outputs.verdict }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install batchgate from this action's own checkout
+      shell: bash
+      env:
+        ACTION_DIR: ${{ github.action_path }}
+      run: python -m pip install --quiet --disable-pip-version-check "$ACTION_DIR[parquet]"
+
+    - name: Check the batch
+      id: check
+      shell: bash
+      env:
+        BG_FILE: ${{ inputs.file }}
+        BG_RULES: ${{ inputs.rules }}
+        BG_DAY: ${{ inputs.day }}
+        BG_PREVIOUS: ${{ inputs.previous }}
+        BG_REFS: ${{ inputs.refs }}
+        BG_RULES_ONLY: ${{ inputs.rules-only }}
+        BG_REPORT: ${{ inputs.report }}
+      run: |
+        json="${BG_REPORT%.*}.json"
+        md="${BG_REPORT%.*}.md"
+        args=(check "$BG_FILE" -r "$BG_RULES" --report "$json" --report "$md")
+        if [ -n "$BG_DAY" ]; then args+=(--day "$BG_DAY"); fi
+        if [ -n "$BG_PREVIOUS" ]; then args+=(--previous "$BG_PREVIOUS"); fi
+        if [ "$BG_RULES_ONLY" = "true" ]; then args+=(--rules-only); fi
+        while IFS= read -r ref; do
+          ref="${ref#"${ref%%[![:space:]]*}"}"
+          ref="${ref%"${ref##*[![:space:]]}"}"
+          if [ -n "$ref" ]; then args+=(--ref "$ref"); fi
+        done <<< "$BG_REFS"
+        set +e
+        batchgate "${args[@]}"
+        code=$?
+        set -e
+        case "$code" in
+          0) verdict=pass ;;
+          1) verdict=block ;;
+          *) verdict=error ;;
+        esac
+        echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+        if [ -f "$md" ]; then cat "$md" >> "$GITHUB_STEP_SUMMARY"; fi
+        exit "$code"

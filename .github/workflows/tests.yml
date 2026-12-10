@@ -15,10 +15,11 @@ jobs:
           - {python: "3.10", pandas: "pandas<2", numpy: "numpy<2"}
           - {python: "3.12", pandas: "pandas<3", numpy: "numpy"}
           - {python: "3.13", pandas: "pandas>=3", numpy: "numpy"}
+          - {python: "3.14", pandas: "pandas>=3", numpy: "numpy"}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install "${{ matrix.pandas }}" "${{ matrix.numpy }}" pytest .
+      - run: pip install "${{ matrix.pandas }}" "${{ matrix.numpy }}" pytest sqlalchemy .
       - run: pytest -q

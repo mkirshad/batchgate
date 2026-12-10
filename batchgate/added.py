@@ -6,7 +6,9 @@ On by default (leave one out with Gate.fit(..., skip=["resend_hash"])):
                     keys), so a wide text column cannot be emptied unseen
   resend_hash       today's rows, dates left out, already seen in the previous batch or in one past batch: a clear
                     break above a limit set from history. Pass the batch accepted before this one as
-                    Gate.check(..., previous=...) to catch yesterday's file delivered again
+                    Gate.check(..., previous=...) to catch yesterday's file delivered again. A whole number hashes
+                    the same whether it comes as an int or a float (one file holding all history gives floats as
+                    soon as a cell is empty); rules files from 0.3 keep the hashing they were written with
 
 Experimental (off by default; Gate.fit(..., add=["presence"])). They helped on the datasets they were built on and
 have no result on unseen data yet:
@@ -219,8 +221,36 @@ def check_unit(st, df):
 
 
 # ---------------------------------------------------------------- resend_hash
-def _hashes(df, cols):
-    return np.unique(pd.util.hash_pandas_object(df[cols], index=False).to_numpy(dtype=np.uint64))
+FORM = 2               # resend_hash: how rows are hashed (1 = 0.3, stored without a mark; 2 = whole numbers in one form)
+_NAN = int(pd.util.hash_array(np.array([np.nan]))[0])         # the hash of an empty cell, whatever the column's type
+
+
+def _value_hashes(s):
+    """One hash per value. 7, 7.0 and True-as-1 hash alike; ids above 2**53 are hashed as the ints they are; an empty
+    cell hashes alike in every type."""
+    if pd.api.types.is_bool_dtype(s) or pd.api.types.is_integer_dtype(s):
+        h = pd.util.hash_array(s.to_numpy(dtype="int64", na_value=0))
+    elif pd.api.types.is_float_dtype(s):
+        x = s.to_numpy(dtype="float64", na_value=np.nan)
+        h = pd.util.hash_array(x)
+        with np.errstate(invalid="ignore"):
+            whole = np.isfinite(x) & (np.floor(x) == x) & (np.abs(x) <= 2.0 ** 53)
+        if whole.any():
+            h[whole] = pd.util.hash_array(x[whole].astype("int64"))
+    else:
+        h = pd.util.hash_array(s.astype(object).to_numpy())
+    h = np.asarray(h, dtype=np.uint64).copy()
+    h[s.isna().to_numpy()] = _NAN
+    return h
+
+
+def _hashes(df, cols, form=1):
+    if not cols:
+        return np.array([], dtype=np.uint64)
+    if form == 1:                                               # as 0.3 hashed, for the rules files it wrote
+        return np.unique(pd.util.hash_pandas_object(df[cols], index=False).to_numpy(dtype=np.uint64))
+    parts = pd.DataFrame({i: _value_hashes(df[c]) for i, c in enumerate(cols)})
+    return np.unique(pd.util.hash_pandas_object(parts, index=False).to_numpy(dtype=np.uint64))
 
 
 def _pack(h):
@@ -247,7 +277,9 @@ def text_dates(df):
 
 
 def fit_resend(hist, cols):
-    H = [_hashes(df, cols) for _, df in hist]
+    if not cols:                                                # only date columns: nothing to tell a row by
+        return None
+    H = [_hashes(df, cols, FORM) for _, df in hist]
     rng = np.random.default_rng(0)
     samples = [np.sort(h if len(h) <= SAMPLE else rng.choice(h, SAMPLE, replace=False)) for h in H]
     worst = 0.0
@@ -262,16 +294,17 @@ def fit_resend(hist, cols):
                       "repeat between past batches, so a re-sent batch cannot be told apart" % (100 * worst),
                       UserWarning, stacklevel=3)
         return None
-    return dict(cols=list(cols), limit=worst, samples=[_pack(s) for s in samples])
+    return dict(cols=list(cols), limit=worst, samples=[_pack(s) for s in samples], form=FORM)
 
 
 def check_resend(st, df, previous=None):
-    if any(c not in df.columns for c in st["cols"]) or not len(df):
+    if not st["cols"] or any(c not in df.columns for c in st["cols"]) or not len(df):
         return []
-    h = _hashes(df, st["cols"])
+    form = st.get("form", 1)
+    h = _hashes(df, st["cols"], form)
     share, where = 0.0, ""
     if previous is not None and len(previous) and all(c in previous.columns for c in st["cols"]):
-        share, where = float(np.isin(h, _hashes(previous, st["cols"])).mean()), "the previous batch"
+        share, where = float(np.isin(h, _hashes(previous, st["cols"], form)).mean()), "the previous batch"
     for j, s in enumerate(st["samples"]):
         if len(s):
             x = float(np.isin(_unpack(s) if isinstance(s, str) else np.asarray(s, dtype=np.uint64), h).mean())
