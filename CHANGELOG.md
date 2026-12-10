@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0
+## 0.4.0 (2026-12-11)
 
 Added
 - `batchgate check --report out.json` and `--report out.md` (may be given more than once): the verdict as a file,
