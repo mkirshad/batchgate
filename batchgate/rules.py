@@ -28,7 +28,6 @@ A rule is KEPT only if its violation rate stayed small (<= MAX_RATE) in EVERY hi
 frozen from history: new batches never move it.
 """
 import itertools
-import warnings
 
 import numpy as np
 import pandas as pd
@@ -50,6 +49,8 @@ QUICK_HOLD = 0.3     # on the quick look, a pair that holds on less is dropped
 GROUP_FROM = 0.5     # a pair that holds on this share (and under 1 - MAX_RATE) is looked at inside groups
 GROUP_MIN = 0.02     # a group must hold at least this share of the rows
 GROUP_VALUES = 20    # group columns are code columns with at most this many values
+MAX_FACTORS = 40     # a target is tried with at most this many factor columns: the ones nearest to it in size
+K_DIGITS = (6, 12)   # a fixed number keeps the fewest significant digits, in this range, that hold as often
 
 
 def is_text(s):
@@ -148,9 +149,10 @@ def rate(idn, df, day=None, refs=None):
             m &= df[c] == v
         if not m.any():
             return 0.0
-        tgt = _num(df.loc[m, a])
-        xy = _num(df.loc[m, idn["parts"][0]]) * _num(df.loc[m, idn["parts"][1]])
-        return float((~_holds(tgt, idn["k"] * xy)).mean())
+        with np.errstate(invalid="ignore", over="ignore"):             # infinite values are noted elsewhere
+            tgt = _num(df.loc[m, a])
+            xy = _num(df.loc[m, idn["parts"][0]]) * _num(df.loc[m, idn["parts"][1]])
+            return float((~_holds(tgt, idn["k"] * xy)).mean())
     if t == "non_negative":
         m = df[a].notna()
         for c, v in idn.get("when", {}).items():
@@ -326,9 +328,9 @@ def candidates(hist, refs, skip=(), overrides=None):
     return out
 
 
-def _sig(v):
-    """A fixed number kept to 6 significant digits; within 1e-9 of 1 it is exactly 1."""
-    v = float("%.6g" % v)
+def _sig(v, digits=6):
+    """A fixed number kept to so many significant digits; within 1e-9 of 1 it is exactly 1."""
+    v = float("%.*g" % (digits, v))
     return 1.0 if abs(v - 1) <= 1e-9 else v
 
 
@@ -338,8 +340,9 @@ def _spread(a):
 
 
 def _factor_ok(v):
-    """A column may be a factor of a product: no one value on nearly every row, and it moves (in size)."""
-    v = v[~np.isnan(v)]
+    """A column may be a factor of a product: no one value on nearly every row, and it moves (in size).
+    Looked at over the rows a rule is learned from: the whole sample, or one group."""
+    v = v[np.isfinite(v)]
     if len(v) < MIN_ROWS:
         return False
     _, counts = np.unique(v, return_counts=True)
@@ -351,58 +354,99 @@ def _factor_ok(v):
 
 def _fit_k(a, xy):
     """The fixed number k of a = k * x * y, from rows with no empty value. -> (k, rows that hold) or None.
-    The middle ratio first; then least squares over the rows that hold with it, kept if it holds as often."""
+    The middle ratio first. Then least squares over the rows that hold, again while it holds on as many rows (the
+    middle ratio alone is off when x * y takes few values). Then the shortest number, from 6 to 12 significant
+    digits, that lies within what the rows can tell and holds as often: 0.001 stays 0.001, and 0.45359237 is not
+    cut to 0.453592, which large values would break."""
     nz = (a != 0) & (xy != 0)
     if len(a) < MIN_ROWS or nz.mean() < MIN_NONZERO:
         return None
-    k = _sig(np.median(a[nz] / xy[nz]))
+    r = a[nz] / xy[nz]
+    r = r[np.isfinite(r)]
+    k = float(np.median(r)) if len(r) else 0.0
     if not np.isfinite(k) or k == 0:
         return None
     h = _holds(a, k * xy)
-    den = float((xy[h] ** 2).sum())
-    if den > 0:
-        k2 = _sig(float((a[h] * xy[h]).sum()) / den)
-        if np.isfinite(k2) and k2 != 0:
-            h2 = _holds(a, k2 * xy)
-            if h2.sum() >= h.sum():
-                k, h = k2, h2
+    finite = np.isfinite(a) & np.isfinite(xy)
+    for _ in range(5):
+        m = h & finite
+        den = float((xy[m] ** 2).sum())
+        k2 = float((a[m] * xy[m]).sum()) / den if den > 0 else k
+        if not np.isfinite(k2) or k2 == 0 or k2 == k:
+            break
+        h2 = _holds(a, k2 * xy)
+        if h2.sum() < h.sum():
+            break
+        k, h = k2, h2
+    # how sure the least-squares number is: a shorter number must lie within that, and hold as often
+    m = h & finite
+    den = float((xy[m] ** 2).sum())
+    unsure = 5 * float(np.sqrt(np.mean((a[m] - k * xy[m]) ** 2) / den)) if den > 0 else 0.0
+    slack = max(1, len(a) // 1000)
+    for digits in range(K_DIGITS[0], K_DIGITS[1] + 1):
+        short = _sig(k, digits)
+        if abs(short - k) <= unsure + 1e-12 * abs(k):
+            hs = _holds(a, short * xy)
+            if hs.sum() >= h.sum() - slack:
+                return short, hs
     return k, h
+
+
+def _middle(R, valid):
+    """The middle value of each column of R over its valid rows (NaN for a column with none)."""
+    S = np.where(valid, R, np.inf)
+    S.sort(axis=0)
+    n = valid.sum(axis=0)
+    j = np.arange(S.shape[1])
+    mid = (S[np.maximum(n - 1, 0) // 2, j] + S[np.minimum(n // 2, len(S) - 1), j]) / 2
+    return np.where(n > 0, mid, np.nan)
 
 
 def products(pool, kinds_, need=1 - MAX_RATE):
     """target = k * x * y, everywhere or within the groups of one code column. pool: the history sample."""
+    with np.errstate(invalid="ignore", over="ignore", divide="ignore"):       # infinite values are noted elsewhere
+        return _products(pool, kinds_, need)
+
+
+def _products(pool, kinds_, need):
     cols = list(pool.columns)
-    numbers = [c for c in cols if pd.api.types.is_numeric_dtype(pool[c]) and not pd.api.types.is_bool_dtype(pool[c])]
-    if not numbers:
+    numbers = [c for c in cols if (pd.api.types.is_integer_dtype(pool[c]) or pd.api.types.is_float_dtype(pool[c]))
+               and not pd.api.types.is_bool_dtype(pool[c])]
+    targets = [c for c in numbers if kinds_.get(c) == "numeric"]
+    if not targets or len(numbers) < 3:
         return []
     V = np.column_stack([_num(pool[c]) for c in numbers])           # every number column, made once
     at = {c: i for i, c in enumerate(numbers)}
-    factors = [c for c in numbers if _factor_ok(V[:, at[c]])]
-    targets = [c for c in numbers if kinds_.get(c) == "numeric"]
-    pairs = list(itertools.combinations(factors, 2))                 # in the order of the table's columns
-    if not targets or not pairs:
-        return []
+    factors = [c for c in numbers if _factor_ok(V[:, at[c]])]        # in the order of the table's columns
     groupcols = [c for c in cols if kinds_.get(c) == "code" and pool[c].nunique() <= GROUP_VALUES]
     gids = {}
-    # a quick look on a few rows: the products of every pair at once, then the share of rows each holds on
-    q = np.random.default_rng(2).choice(len(V), min(len(V), 400), replace=False)
-    Fq = V[q][:, [at[c] for c in factors]]
-    fi = {c: i for i, c in enumerate(factors)}
-    XYq = np.column_stack([Fq[:, fi[x]] * Fq[:, fi[y]] for x, y in pairs])
+    q = np.random.default_rng(2).choice(len(V), min(len(V), 400), replace=False)      # rows for a quick look
+    near = None
+    if len(factors) > MAX_FACTORS:
+        # too many columns to try every pair with every target: a target keeps the columns nearest to it in size
+        sub = np.random.default_rng(3).choice(len(V), min(len(V), 2000), replace=False)
+        near = np.nan_to_num(np.corrcoef(np.abs(np.nan_to_num(V[sub], posinf=0.0, neginf=0.0)).T))
     out = []
     for tgt in targets:
+        facs = [c for c in factors if c != tgt]
+        if near is not None and len(facs) > MAX_FACTORS:
+            top = np.argsort(-np.abs(near[at[tgt], [at[c] for c in facs]]), kind="stable")[:MAX_FACTORS]
+            facs = [facs[i] for i in sorted(top)]
+        if len(facs) < 2:
+            continue
+        # the quick look: the products of every pair at once, then the share of rows each holds on
+        I, J = np.triu_indices(len(facs), 1)
+        Fq = V[q][:, [at[c] for c in facs]]
+        XYq = Fq[:, I] * Fq[:, J]
         aq = V[q, at[tgt]][:, None]
         ok = ~np.isnan(aq) & ~np.isnan(XYq)
         nz = ok & (aq != 0) & (XYq != 0)
-        with np.errstate(invalid="ignore", divide="ignore"), warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)                   # a pair with no usable row
-            kq = np.nanmedian(np.where(nz, aq / np.where(nz, XYq, 1.0), np.nan), axis=0)
-            share = (ok & _holds(aq, kq * XYq)).sum(axis=0) / np.maximum(ok.sum(axis=0), 1)
+        ratio = aq / np.where(nz, XYq, 1.0)
+        kq = _middle(ratio, nz & np.isfinite(ratio))
+        share = (ok & _holds(aq, kq * XYq)).sum(axis=0) / np.maximum(ok.sum(axis=0), 1)
         a_all = V[:, at[tgt]]
         for p in np.nonzero(np.isfinite(kq) & (share >= QUICK_HOLD))[0]:
-            x, y = pairs[p]
-            if tgt in (x, y):
-                continue
+            x, y = facs[I[p]], facs[J[p]]
             xy = V[:, at[x]] * V[:, at[y]]
             rows = ~np.isnan(a_all) & ~np.isnan(xy)
             a, xy = a_all[rows], xy[rows]
@@ -418,6 +462,7 @@ def products(pool, kinds_, need=1 - MAX_RATE):
                 continue
             if hold < GROUP_FROM:
                 continue
+            xv, yv = V[rows, at[x]], V[rows, at[y]]
             best = (0, [])
             for g in groupcols:
                 if g not in gids:
@@ -429,7 +474,9 @@ def products(pool, kinds_, need=1 - MAX_RATE):
                     if n < GROUP_MIN * len(a):
                         continue
                     m = gid == i
-                    if h[m].mean() >= need and _spread(a[m]) >= SPREAD_MIN:
+                    # the guards again, inside the group: a factor that is one value there says nothing there
+                    if (h[m].mean() >= need and _spread(a[m]) >= SPREAD_MIN
+                            and _factor_ok(xv[m]) and _factor_ok(yv[m])):
                         found.append(dict(base, when={g: _plain(vals[int(np.argmax(m))])}))
                         cover += int(n)
                 if cover > best[0]:
@@ -535,7 +582,7 @@ def describe(idn):
     if t == "sum":
         return "%s = %s%s" % (idn["a"], " + ".join(idn["parts"]), when)
     if t == "product":
-        k = "" if idn["k"] == 1 else "%.6g x " % idn["k"]
+        k = "" if idn["k"] == 1 else "%.12g x " % idn["k"]
         return "%s = %s%s x %s%s" % (idn["a"], k, idn["parts"][0], idn["parts"][1], when)
     if t == "non_negative":
         return "%s never negative%s" % (idn["a"], when)

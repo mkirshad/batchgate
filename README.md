@@ -160,12 +160,14 @@ nothing changes: the same rules, the same verdicts, the same rules file.
   (`gross = 1.17 x qty x price`). A return (a negative quantity and a negative amount) does not break it, and a line
   with an empty quantity (a fee or a settlement) is left out. When it holds only for some groups, it is learned for
   those groups (`amount = qty x price when kind=sale`). A factor that is one value on nearly every line, or that
-  hardly moves (a county number), takes part in no product.
+  hardly moves (a county number), takes part in no product; the same holds inside a group. The amount must equal
+  the product within one cent, so amounts rounded to whole units give no rule. On a table with more than 40 number
+  columns an amount is tried only with the 40 columns nearest to it in size, so a product can be missed there.
 - `non_negative`: an amount column that is never negative, or negative on a small share of lines in every past batch
-  (that share is then its tolerance). Zero and empty are not negative. A whole-number amount column is read as a code
-  unless you give `--numeric name`, and then gets no never-negative rule. For a column that does have negatives, the
-  rule is also learned inside the groups of one code column that never had one (`amount never negative when
-  kind=sale`). A break inside a group is a note and never blocks.
+  (that share is then its tolerance). Zero and empty are not negative. A whole-number column is read as a code or a
+  key and gets no never-negative rule unless you name it with `--numeric name`. For a column that does have
+  negatives, the rule is also learned inside the groups of one code column that never had one (`amount never
+  negative when kind=sale`). A break inside a group is a note and never blocks.
 - A rules file holding them is format 4, and needs batchgate 0.5.0 or later.
 
 Measured on four public datasets we had already worked on, so not a clean test (history January to March 2024,
@@ -184,7 +186,7 @@ the clean days of April to June 2024):
   unusual drift. On the same data three rules inside groups gave notes on clean days, one of them on 47 of 91 days.
 - A flipped sign was already blocked by the other rules and the drift log; the never-negative rule adds its name to
   the alarm.
-- `fit` takes longer with them on, most on wide tables with many number columns.
+- `fit` took 7% to 36% longer with them on, on these four datasets. Checking a batch took no longer.
 
 ## Checks beside the rules
 
@@ -212,8 +214,8 @@ BLOCK: 1 rule(s) clearly broken
   columns to be real dates: `fit` warns if a column holds dates as text. If rows normally repeat between batches
   (a third or more), it switches itself off and `fit` says so.
 - Rules files written by 0.1 and 0.2 still load; they run without these checks until you fit again.
-- Batches are never blocked by notes: values a little under their past share (`presence`), columns the batch has and
-  history did not, infinite values in number columns.
+- Batches are never blocked by notes: values a little under their past share (`presence`), a never-negative rule
+  broken inside one group, columns the batch has and history did not, infinite values in number columns.
 
 Controls:
 

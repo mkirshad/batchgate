@@ -483,3 +483,92 @@ def test_version_and_words_of_0_5_0():
     table = [ln for ln in readme.splitlines() if ln.startswith("| `product`") or ln.startswith("| `non_negative`")]
     assert len(table) == 2 and all("experimental" in ln for ln in table), table
     assert not re.search(r"\b(first|novel|new method)\b", entry, re.I)
+
+
+# ---------------------------------------------------------------- found in the review of the code
+
+def test_a_factor_that_is_one_value_inside_a_group_gives_no_rule_for_that_group():
+    """gross is always 1.17 x amount. A discount is 1.0 on every sale and 0.5 to 0.9 on returns. Over all lines the
+    discount moves, but inside kind=sale it is one value, so gross = 1.17 x amount x discount when kind=sale would be
+    gross = 1.17 x amount in disguise, and would break on the first day sales get a discount."""
+    def lines(day, seed, discounted_sales=0.0):
+        df = sales(day, seed=seed, returns=0.10)
+        rng = np.random.default_rng(seed + 600)
+        df["discount"] = np.where(df["kind"] == "return", rng.choice([0.5, 0.8, 0.9], len(df)), 1.0)
+        df.loc[(df["kind"] == "sale") & (rng.random(len(df)) < discounted_sales), "discount"] = 0.9
+        return df
+    h = [(d, lines(d, i)) for i, d in enumerate(pd.date_range("2024-01-01", periods=30))]
+    g = Gate.fit(h, add=["product"], drift_block=None)
+    got = texts(g, "product")
+    assert not [t for t in got if "discount" in t], got
+    assert "amount = qty x price" in got and "gross = 1.17 x qty x price" in got, got
+    v = g.check(lines(DAY, 400, discounted_sales=0.10), DAY)
+    assert not [t for t in named(v) if " x " in t], str(v)
+
+
+def test_a_fixed_number_with_more_than_six_digits_is_kept_whole():
+    """kg = 0.45359237 x qty x unit_lb. Cut to six digits (0.453592) it is off by a cent once a line passes 13,000 kg.
+    The number keeps the digits the lines can tell, so a day of larger weights breaks nothing."""
+    def freight(day, seed, big=1.0):
+        rng = np.random.default_rng(seed)
+        n = 1500
+        qty = rng.integers(1, 200, n)
+        lb = (rng.gamma(2.0, 60.0, n) * big).round(2)
+        return pd.DataFrame({"at": pd.Timestamp(day) + pd.to_timedelta(rng.integers(0, 86400, n), unit="s"),
+                             "ref": np.arange(n) + seed * 100000, "qty": qty, "unit_lb": lb,
+                             "kg": (0.45359237 * qty * lb).round(2), "cost": rng.gamma(2.0, 3.0, n).round(2)})
+    g = Gate.fit([(d, freight(d, i)) for i, d in enumerate(pd.date_range("2024-01-01", periods=30))],
+                 add=["product"], drift_block=None)
+    assert texts(g, "product") == ["kg = 0.45359237 x qty x unit_lb"]
+    r = next(r for r in g.rules if r["type"] == "product")
+    assert r["k"] == 0.45359237 and r["hist_max"] == 0.0
+    v = g.check(freight(DAY, 410, big=4.0), DAY)
+    assert not [t for t in named(v) if " x " in t], str(v)
+    bad = freight(DAY, 411)
+    bad["kg"] = (bad["kg"] * 2.20462262).round(2)                       # sent in pounds
+    assert "kg = 0.45359237 x qty x unit_lb" in named(g.check(bad, DAY), "clear")
+
+
+def test_infinite_values_stop_nothing_and_the_new_rules_warn_of_nothing():
+    """A few infinite values in every past batch: the product is still learned, and learning and checking the two
+    new kinds raise no numpy warning. (The other kinds are left out here: the sum search of 0.4.0 does warn.)"""
+    import warnings
+
+    def with_inf(day, seed):
+        df = sales(day, seed=seed, returns=0.0)
+        df["qty"] = df["qty"].astype(float)
+        df.loc[df.index[:3], "price"] = np.inf
+        df.loc[df.index[3:6], "amount"] = np.inf
+        df.loc[df.index[6:9], "qty"] = 0.0
+        df.loc[df.index[6:9], "price"] = np.inf
+        return df
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        g = Gate.fit([(d, with_inf(d, i)) for i, d in enumerate(pd.date_range("2024-01-01", periods=30))],
+                     add=BOTH, skip=EVERY_OTHER, kinds={"qty": "numeric"}, drift_block=None)
+        v = g.check(with_inf(DAY, 420), DAY)
+    ours = [w for w in seen if w.filename.replace("\\", "/").endswith("batchgate/rules.py")]
+    assert not ours, [str(w.message) for w in ours]
+    assert "amount = qty x price" in texts(g, "product") and "qty never negative" in texts(g, "non_negative")
+    assert not [t for t in named(v) if " x " in t or "never negative" in t], str(v)
+
+
+def test_a_wide_table_still_finds_the_product():
+    """With more than 40 number columns an amount is tried with the 40 columns nearest to it in size, not with every
+    pair of all of them. Half the lines are returns, so the price goes up and down with the amount in size only: taken
+    with its sign, the amount has nothing to do with the price, and 50 other columns follow the amount more closely."""
+    def wide(day, seed, n=800, extra=50):
+        rng = np.random.default_rng(seed)
+        qty = rng.integers(1, 21, n) * np.where(rng.random(n) < 0.5, -1, 1)
+        price = rng.gamma(2.0, 15.0, n).round(2) + 0.5
+        amount = (qty * price).round(2)
+        d = {"at": pd.Timestamp(day) + pd.to_timedelta(rng.integers(0, 86400, n), unit="s")}
+        for i in range(extra):
+            d["m%02d" % i] = (0.5 * amount + rng.normal(0.0, 400.0, n)).round(2)
+            if i == extra // 2:
+                d.update(qty=qty, price=price, amount=amount)
+        return pd.DataFrame(d)
+    assert wide(DAY, 0).shape[1] > R.MAX_FACTORS + 10
+    g = Gate.fit([(d, wide(d, i)) for i, d in enumerate(pd.date_range("2024-01-01", periods=12))],
+                 add=["product"], skip=EVERY_OTHER, kinds={"qty": "numeric"})
+    assert texts(g) == ["amount = qty x price"]
