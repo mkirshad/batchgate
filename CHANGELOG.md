@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0
+## 0.5.0 (2026-12-11)
 
 Added
 - Two experimental kinds of rule, off unless switched on with `Gate.fit(..., add=["product", "non_negative"])` or
