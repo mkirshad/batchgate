@@ -412,9 +412,8 @@ def test_the_other_examples_are_there():
 # ---------------------------------------------------------------- the version and the words
 
 def test_version_and_words():
-    assert batchgate.__version__ == "0.4.0"
     project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "0.4.0"' in project and re.search(r"^sql = \[.*sqlalchemy", project, re.M | re.I)
+    assert 'version = "%s"' % batchgate.__version__ in project and re.search(r"^sql = \[.*sqlalchemy", project, re.M | re.I)
     assert 'packages = ["batchgate"]' in project                            # the examples stay out of the wheel
     assert "## 0.4.0" in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")

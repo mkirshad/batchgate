@@ -12,8 +12,11 @@ Checks beside the rules (see batchgate.added) add their own breaks, which count 
 completeness_all adds metrics to the drift log. completeness_all and resend_hash are on by default; presence and
 unit_signature are experimental and on only when asked for. Each break says which check raised it (Break.source).
 
-Notes (level "note") are reported and never block: values a little under their past share (presence), columns history
-did not have, infinite values (source "batch").
+Two kinds of rule are experimental and learned only when asked for with add=: product (amount = qty x price) and
+non_negative (price never negative). See batchgate.rules.
+
+Notes (level "note") are reported and never block: values a little under their past share (presence), a never-negative
+rule inside one group, columns history did not have, infinite values (source "batch").
 """
 import json
 import warnings
@@ -26,7 +29,7 @@ from . import added as A
 from . import rules as R
 from .drift import DriftLog
 
-FORMAT = 3
+FORMAT = 4          # 4: the file holds a rule of an experimental kind; 3: checks beside the rules; 2: rules only
 KIND_NAMES = ("numeric", "code", "other")          # what kinds= may set
 LABELS = (("numeric", "amounts:"), ("code", "codes:"), ("other", "keys:"), ("time", "dates:"))
 FEW = 10                                            # fewer past batches than this: fit warns that drift is noisy
@@ -188,7 +191,8 @@ class Gate:
         kinds: {column: "numeric" | "code" | "other"} to overrule how a column is read, e.g. a whole-number
                quantity column that should take part in sums: kinds={"qty": "numeric"}.
         drift_block=None blocks on rules only (drift is still reported).
-        add:   experimental checks to switch on: "presence", "unit_signature" (see batchgate.added)."""
+        add:   experimental checks to switch on: "presence", "unit_signature" (see batchgate.added), and experimental
+               rule kinds: "product", "non_negative" (see batchgate.rules)."""
         hist = _history(history)
         if len(hist) < 5:
             raise ValueError("need at least 5 past batches with rows to learn from, got %d" % len(hist))
@@ -206,17 +210,19 @@ class Gate:
         bad = [s for s in skip if s not in R.KINDS and s not in A.NAMES]
         if bad:
             raise ValueError("unknown rule kind(s) or check(s) %s; choose from %s" % (bad, ", ".join(R.KINDS + A.NAMES)))
-        unknown = [a for a in add if a not in A.NAMES]
+        unknown = [a for a in add if a not in A.NAMES and a not in R.EXPERIMENTAL]
         if unknown:
-            raise ValueError("unknown check(s) %s; choose from %s" % (unknown, ", ".join(A.NAMES)))
+            raise ValueError("unknown check(s) or rule kind(s) %s; choose from %s" % (
+                unknown, ", ".join(A.NAMES + R.EXPERIMENTAL)))
+        new_kinds = tuple(a for a in R.EXPERIMENTAL if a in add)
         add = [a for a in A.NAMES if (a in A.DEFAULT or a in add) and a not in skip]
         skip = tuple(s for s in skip if s in R.KINDS)
         refs = refs or {}
         if all(d is not None for d, _ in hist):
-            rules = R.mine(hist, refs, skip, kinds)
+            rules = R.mine(hist, refs, skip, kinds, new_kinds)
         else:
             fake = [(pd.Timestamp("1970-01-01"), df) for _, df in hist]
-            rules = R.mine(fake, refs, tuple(skip) + ("batch_day",), kinds)
+            rules = R.mine(fake, refs, tuple(skip) + ("batch_day",), kinds, new_kinds)
         last = hist[-1][1]
         added = {}
         k, pool = A.pooled_kinds(hist, kinds)                           # kinds from all of history, not one batch
@@ -309,7 +315,8 @@ class Gate:
         absent = [r for r in rules if any(c not in df.columns for c in R.columns(r))]
         present = [r for r in rules if not any(c not in df.columns for c in R.columns(r))]
         breaks += [Break(R.describe(i), rate, i["hist_max"], lvl) for i, rate, lvl in R.check(present, df, day, refs)]
-        breaks += [Break(R.describe(r) + " (column missing)", 1.0, r["hist_max"], "clear") for r in absent]
+        breaks += [Break(R.describe(r) + " (column missing)", 1.0, r["hist_max"], "note" if R.is_note(r) else "clear")
+                   for r in absent]
         if "presence" in self.added:
             breaks += [Break(t, r, h, lv, "presence", style == "floor") for t, r, h, lv, style in A.check_presence(self.added["presence"], df)]
         if "unit_signature" in self.added:
@@ -350,7 +357,8 @@ class Gate:
 
     # ---- saving: rules are frozen in a file and never re-learned from checked batches ----
     def to_dict(self):
-        d = dict(format=FORMAT if self.added else 2, drift_warn=self.drift_warn, drift_block=self.drift_block,
+        fmt = 4 if any(r["type"] in R.EXPERIMENTAL for r in self.rules) else 3 if self.added else 2
+        d = dict(format=fmt, drift_warn=self.drift_warn, drift_block=self.drift_block,
                  ref_names=self.ref_names, schema=self.schema, rules=[R.to_dict(r) for r in self.rules],
                  drift=self.drift.to_dict() if self.drift else None, kinds=self.kinds)
         if self.added:
@@ -369,7 +377,7 @@ class Gate:
         if isinstance(fmt, int) and fmt > FORMAT:
             raise ValueError("%s was written by a newer batchgate (rules file format %d; this one reads up to %d): "
                              "upgrade batchgate" % (path, fmt, FORMAT))
-        if fmt not in (1, 2, FORMAT):
+        if fmt not in (1, 2, 3, FORMAT):
             raise ValueError("unknown rules file format")
         return cls(d["rules"], DriftLog.from_dict(d["drift"]) if d["drift"] else None,
                    d["drift_warn"], d["drift_block"], d["ref_names"], d.get("schema"), d.get("added"), d.get("kinds"))

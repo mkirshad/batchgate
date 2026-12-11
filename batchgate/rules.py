@@ -16,6 +16,14 @@ reference tables, uniqueness and lookups). Rule kinds:
   no_duplicate_rows  no row is an exact copy of another row of the batch
   determines         each value of a goes with one value of b (store -> region), learned as a lookup
 
+Two more kinds are experimental and learned only when asked for (Gate.fit(..., add=[...]), --add):
+
+  product            target == k * x * y for two other number columns (amount = qty x price; liters =
+                     0.001 x qty x ml), rows with an empty target or factor left out; learned per group of one
+                     code column when it holds only in some groups
+  non_negative       a numeric column has no value below 0 (price never negative); inside one group of a code
+                     column (amount never negative when kind=sale) its break is a note and never blocks
+
 A rule is KEPT only if its violation rate stayed small (<= MAX_RATE) in EVERY history batch. Its tolerance is
 frozen from history: new batches never move it.
 """
@@ -29,6 +37,20 @@ MAX_PARTS = 12       # a sum target is searched over at most this many candidate
 SUM_TOL = 0.011      # a sum holds on a row if it is within 1 cent (plus float rounding on large values)
 KINDS = ("sum", "reference", "domain", "order", "zero_when", "not_null", "batch_day", "unique",
          "no_duplicate_rows", "determines")
+EXPERIMENTAL = ("product", "non_negative")         # rule kinds learned only when asked for
+
+# product and non_negative
+MODE_MAX = 0.97      # a factor whose most frequent value covers more of its rows takes part in no product
+MOVE_MIN = 1.05      # a factor's 99th percentile (in size) must be at least this times its 1st
+SPREAD_MIN = 1.0     # a target's 90th percentile less its 10th must be at least this
+MIN_ROWS = 30        # a pair needs this many rows; a never-negative group this many values in every past batch
+MIN_NONZERO = 0.3    # a pair needs this share of its rows non-zero on both sides
+QUICK_HOLD = 0.3     # on the quick look, a pair that holds on less is dropped
+GROUP_FROM = 0.5     # a pair that holds on this share (and under 1 - MAX_RATE) is looked at inside groups
+GROUP_MIN = 0.02     # a group must hold at least this share of the rows
+GROUP_VALUES = 20    # group columns are code columns with at most this many values
+MAX_FACTORS = 40     # a target is tried with at most this many factor columns: the ones nearest to it in size
+K_DIGITS = (6, 12)   # a fixed number keeps the fewest significant digits, in this range, that hold as often
 
 
 def is_text(s):
@@ -121,7 +143,37 @@ def rate(idn, df, day=None, refs=None):
         exp = df[a].map(idn["_map"])
         m = exp.notna() & df[idn["b"]].notna()            # values of a not seen in history are left to other rules
         return float((df.loc[m, idn["b"]].astype(object) != exp[m]).mean()) if m.any() else 0.0
+    if t == "product":
+        m = df[a].notna() & df[idn["parts"][0]].notna() & df[idn["parts"][1]].notna()
+        for c, v in idn.get("when", {}).items():
+            m &= df[c] == v
+        if not m.any():
+            return 0.0
+        with np.errstate(invalid="ignore", over="ignore"):             # infinite values are noted elsewhere
+            tgt = _num(df.loc[m, a])
+            xy = _num(df.loc[m, idn["parts"][0]]) * _num(df.loc[m, idn["parts"][1]])
+            return float((~_holds(tgt, idn["k"] * xy)).mean())
+    if t == "non_negative":
+        m = df[a].notna()
+        for c, v in idn.get("when", {}).items():
+            m &= df[c] == v
+        return float((_num(df.loc[m, a]) < 0).mean()) if m.any() else 0.0
     raise ValueError(t)
+
+
+def _num(s):
+    """A column as float64 numbers, empty as NaN (also for pandas' nullable types)."""
+    return s.to_numpy(dtype="float64", na_value=np.nan)
+
+
+def _holds(a, b):
+    """Where a equals b within a cent (plus float rounding on large values)."""
+    return np.abs(a - b) <= SUM_TOL + 1e-9 * np.abs(a)
+
+
+def is_note(idn):
+    """A rule whose break is reported as a note and never blocks: never negative inside one group."""
+    return idn["type"] == "non_negative" and bool(idn.get("when"))
 
 
 def _best_subset(X, ti, others, M):
@@ -276,6 +328,194 @@ def candidates(hist, refs, skip=(), overrides=None):
     return out
 
 
+def _sig(v, digits=6):
+    """A fixed number kept to so many significant digits; within 1e-9 of 1 it is exactly 1."""
+    v = float("%.*g" % (digits, v))
+    return 1.0 if abs(v - 1) <= 1e-9 else v
+
+
+def _spread(a):
+    """90th percentile less 10th: how far a target's values spread."""
+    return float(np.percentile(a, 90) - np.percentile(a, 10)) if len(a) else 0.0
+
+
+def _factor_ok(v):
+    """A column may be a factor of a product: no one value on nearly every row, and it moves (in size).
+    Looked at over the rows a rule is learned from: the whole sample, or one group."""
+    v = v[np.isfinite(v)]
+    if len(v) < MIN_ROWS:
+        return False
+    _, counts = np.unique(v, return_counts=True)
+    if counts.max() / len(v) > MODE_MAX:
+        return False
+    lo, hi = np.percentile(np.abs(v), [1, 99])
+    return hi > 0 and hi >= MOVE_MIN * lo
+
+
+def _fit_k(a, xy):
+    """The fixed number k of a = k * x * y, from rows with no empty value. -> (k, rows that hold) or None.
+    The middle ratio first. Then least squares over the rows that hold, again while it holds on as many rows (the
+    middle ratio alone is off when x * y takes few values). Then the shortest number, from 6 to 12 significant
+    digits, that lies within what the rows can tell and holds as often: 0.001 stays 0.001, and 0.45359237 is not
+    cut to 0.453592, which large values would break."""
+    nz = (a != 0) & (xy != 0)
+    if len(a) < MIN_ROWS or nz.mean() < MIN_NONZERO:
+        return None
+    r = a[nz] / xy[nz]
+    r = r[np.isfinite(r)]
+    k = float(np.median(r)) if len(r) else 0.0
+    if not np.isfinite(k) or k == 0:
+        return None
+    h = _holds(a, k * xy)
+    finite = np.isfinite(a) & np.isfinite(xy)
+    for _ in range(5):
+        m = h & finite
+        den = float((xy[m] ** 2).sum())
+        k2 = float((a[m] * xy[m]).sum()) / den if den > 0 else k
+        if not np.isfinite(k2) or k2 == 0 or k2 == k:
+            break
+        h2 = _holds(a, k2 * xy)
+        if h2.sum() < h.sum():
+            break
+        k, h = k2, h2
+    # how sure the least-squares number is: a shorter number must lie within that, and hold as often
+    m = h & finite
+    den = float((xy[m] ** 2).sum())
+    unsure = 5 * float(np.sqrt(np.mean((a[m] - k * xy[m]) ** 2) / den)) if den > 0 else 0.0
+    slack = max(1, len(a) // 1000)
+    for digits in range(K_DIGITS[0], K_DIGITS[1] + 1):
+        short = _sig(k, digits)
+        if abs(short - k) <= unsure + 1e-12 * abs(k):
+            hs = _holds(a, short * xy)
+            if hs.sum() >= h.sum() - slack:
+                return short, hs
+    return k, h
+
+
+def _middle(R, valid):
+    """The middle value of each column of R over its valid rows (NaN for a column with none)."""
+    S = np.where(valid, R, np.inf)
+    S.sort(axis=0)
+    n = valid.sum(axis=0)
+    j = np.arange(S.shape[1])
+    mid = (S[np.maximum(n - 1, 0) // 2, j] + S[np.minimum(n // 2, len(S) - 1), j]) / 2
+    return np.where(n > 0, mid, np.nan)
+
+
+def products(pool, kinds_, need=1 - MAX_RATE):
+    """target = k * x * y, everywhere or within the groups of one code column. pool: the history sample."""
+    with np.errstate(invalid="ignore", over="ignore", divide="ignore"):       # infinite values are noted elsewhere
+        return _products(pool, kinds_, need)
+
+
+def _products(pool, kinds_, need):
+    cols = list(pool.columns)
+    numbers = [c for c in cols if (pd.api.types.is_integer_dtype(pool[c]) or pd.api.types.is_float_dtype(pool[c]))
+               and not pd.api.types.is_bool_dtype(pool[c])]
+    targets = [c for c in numbers if kinds_.get(c) == "numeric"]
+    if not targets or len(numbers) < 3:
+        return []
+    V = np.column_stack([_num(pool[c]) for c in numbers])           # every number column, made once
+    at = {c: i for i, c in enumerate(numbers)}
+    factors = [c for c in numbers if _factor_ok(V[:, at[c]])]        # in the order of the table's columns
+    groupcols = [c for c in cols if kinds_.get(c) == "code" and pool[c].nunique() <= GROUP_VALUES]
+    gids = {}
+    q = np.random.default_rng(2).choice(len(V), min(len(V), 400), replace=False)      # rows for a quick look
+    near = None
+    if len(factors) > MAX_FACTORS:
+        # too many columns to try every pair with every target: a target keeps the columns nearest to it in size
+        sub = np.random.default_rng(3).choice(len(V), min(len(V), 2000), replace=False)
+        near = np.nan_to_num(np.corrcoef(np.abs(np.nan_to_num(V[sub], posinf=0.0, neginf=0.0)).T))
+    out = []
+    for tgt in targets:
+        facs = [c for c in factors if c != tgt]
+        if near is not None and len(facs) > MAX_FACTORS:
+            top = np.argsort(-np.abs(near[at[tgt], [at[c] for c in facs]]), kind="stable")[:MAX_FACTORS]
+            facs = [facs[i] for i in sorted(top)]
+        if len(facs) < 2:
+            continue
+        # the quick look: the products of every pair at once, then the share of rows each holds on
+        I, J = np.triu_indices(len(facs), 1)
+        Fq = V[q][:, [at[c] for c in facs]]
+        XYq = Fq[:, I] * Fq[:, J]
+        aq = V[q, at[tgt]][:, None]
+        ok = ~np.isnan(aq) & ~np.isnan(XYq)
+        nz = ok & (aq != 0) & (XYq != 0)
+        ratio = aq / np.where(nz, XYq, 1.0)
+        kq = _middle(ratio, nz & np.isfinite(ratio))
+        share = (ok & _holds(aq, kq * XYq)).sum(axis=0) / np.maximum(ok.sum(axis=0), 1)
+        a_all = V[:, at[tgt]]
+        for p in np.nonzero(np.isfinite(kq) & (share >= QUICK_HOLD))[0]:
+            x, y = facs[I[p]], facs[J[p]]
+            xy = V[:, at[x]] * V[:, at[y]]
+            rows = ~np.isnan(a_all) & ~np.isnan(xy)
+            a, xy = a_all[rows], xy[rows]
+            fit = _fit_k(a, xy)
+            if fit is None:
+                continue
+            k, h = fit
+            hold = float(h.mean())
+            base = dict(type="product", a=tgt, parts=[x, y], k=k)
+            if hold >= need:
+                if _spread(a) >= SPREAD_MIN:
+                    out.append(dict(base, when={}))
+                continue
+            if hold < GROUP_FROM:
+                continue
+            xv, yv = V[rows, at[x]], V[rows, at[y]]
+            best = (0, [])
+            for g in groupcols:
+                if g not in gids:
+                    gids[g] = pd.factorize(pool[g])[0]                      # -1 where empty
+                gid, found, cover = gids[g][rows], [], 0
+                vals = pool[g].to_numpy()[rows]
+                ids, counts = np.unique(gid[gid >= 0], return_counts=True)
+                for i, n in zip(ids, counts):
+                    if n < GROUP_MIN * len(a):
+                        continue
+                    m = gid == i
+                    # the guards again, inside the group: a factor that is one value there says nothing there
+                    if (h[m].mean() >= need and _spread(a[m]) >= SPREAD_MIN
+                            and _factor_ok(xv[m]) and _factor_ok(yv[m])):
+                        found.append(dict(base, when={g: _plain(vals[int(np.argmax(m))])}))
+                        cover += int(n)
+                if cover > best[0]:
+                    best = (cover, found)
+            out += best[1]
+    return out
+
+
+def non_negatives(hist, pool, kinds_):
+    """never negative, for a whole numeric column, and inside the groups of one code column for a column that does
+    have negatives: groups with at least MIN_ROWS values in every past batch and not one of them negative."""
+    nums = [c for c in pool.columns if kinds_.get(c) == "numeric"]
+    out = [dict(type="non_negative", a=c, when={}) for c in nums]
+    groupcols = [c for c in pool.columns if kinds_.get(c) == "code" and pool[c].nunique() <= GROUP_VALUES]
+    for c in nums:
+        if not any((_num(df[c]) < 0).any() for _, df in hist):
+            continue
+        best = (0, [])
+        for g in groupcols:
+            good, rows = None, {}
+            for _, df in hist:
+                s = pd.DataFrame({"g": df[g], "v": _num(df[c])}).dropna()
+                st = s.groupby("g", observed=True)["v"].agg(["count", "min"])
+                ok = set(st.index[(st["count"] >= MIN_ROWS) & (st["min"] >= 0)])
+                good = ok if good is None else good & ok
+                for v, n in st["count"].items():
+                    rows[v] = rows.get(v, 0) + int(n)
+                if not good:
+                    break
+            if not good:
+                continue
+            vals = [v for v in pd.unique(pd.concat([df[g] for _, df in hist]).dropna()) if v in good]
+            cover = sum(rows[v] for v in vals)
+            if cover > best[0]:
+                best = (cover, [dict(type="non_negative", a=c, when={g: _plain(v)}) for v in vals])
+        out += best[1]
+    return out
+
+
 def _lookup(hist, a, b):
     """The value of b that goes with each value of a, over all of history."""
     allh = pd.concat([df[[a, b]] for _, df in hist], ignore_index=True).dropna()
@@ -284,11 +524,20 @@ def _lookup(hist, a, b):
     return [[_plain(x), _plain(y)] for x, y in zip(top[a], top[b])]
 
 
-def mine(hist, refs, skip=(), overrides=None):
+def mine(hist, refs, skip=(), overrides=None, add=()):
     """hist: list of (day, DataFrame). Returns the rules that held in every history batch, each with its worst
-    history violation rate (the frozen tolerance). skip: rule kinds to leave out. overrides: {column: kind}."""
+    history violation rate (the frozen tolerance). skip: rule kinds to leave out. overrides: {column: kind}.
+    add: experimental rule kinds to learn as well (EXPERIMENTAL); their rules come after all the others."""
     kept = []
-    for idn in candidates(hist, refs, skip, overrides):
+    cands = candidates(hist, refs, skip, overrides)
+    if add:
+        pool = pd.concat([df.sample(min(len(df), 3000), random_state=0) for _, df in hist], ignore_index=True)
+        k = kinds(pool, overrides)
+        if "product" in add:
+            cands += products(pool, k)
+        if "non_negative" in add:
+            cands += non_negatives(hist, pool, k)
+    for idn in cands:
         if idn["type"] == "domain":
             idn["values"] = sorted(set(pd.concat([df[idn["a"]].dropna() for _, df in hist]).unique().tolist()))
         if idn["type"] == "determines":
@@ -316,7 +565,7 @@ def check(ids, df, day, refs):
         r = rate(idn, df, day, refs)
         lv = level(r, idn["hist_max"])
         if lv:
-            out.append((idn, r, lv))
+            out.append((idn, r, "note" if is_note(idn) else lv))
     return out
 
 
@@ -328,10 +577,15 @@ def columns(idn):
 
 def describe(idn):
     t = idn["type"]
+    w = idn.get("when") or {}
+    when = (" when " + ", ".join("%s=%s" % kv for kv in w.items())) if w else ""
     if t == "sum":
-        w = idn.get("when") or {}
-        return "%s = %s%s" % (idn["a"], " + ".join(idn["parts"]),
-                              (" when " + ", ".join("%s=%s" % kv for kv in w.items())) if w else "")
+        return "%s = %s%s" % (idn["a"], " + ".join(idn["parts"]), when)
+    if t == "product":
+        k = "" if idn["k"] == 1 else "%.12g x " % idn["k"]
+        return "%s = %s%s x %s%s" % (idn["a"], k, idn["parts"][0], idn["parts"][1], when)
+    if t == "non_negative":
+        return "%s never negative%s" % (idn["a"], when)
     if t == "reference":
         return "%s in %s" % (idn["a"], idn["ref"])
     if t == "domain":

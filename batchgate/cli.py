@@ -3,7 +3,7 @@
   batchgate fit   past1.csv past2.csv ... -o rules.json [--ref NAME=table.csv:COLUMN ...]
   batchgate fit   "past/*.csv" -o rules.json            (the pattern is expanded here, also on Windows)
   batchgate fit   all_history.parquet --split-by DATE_COLUMN -o rules.json [--skip order] [--numeric qty,units]
-                  [--add presence,unit_signature]
+                  [--add presence,unit_signature,product,non_negative]
   batchgate fit   --sql "select ..." --db-env DB_URL --split-by DATE_COLUMN -o rules.json
   batchgate show  rules.json
   batchgate drop  rules.json 4 7
@@ -296,7 +296,8 @@ def _parser():
     f.add_argument("--ref", action="append", help="reference table NAME=path:COLUMN")
     f.add_argument("--skip", default="", help="rule kinds or default checks to leave out, comma separated: "
                    + ", ".join(R.KINDS + A.DEFAULT))
-    f.add_argument("--add", default="", help="experimental checks to switch on, comma separated: " + ", ".join(A.EXPERIMENTAL))
+    f.add_argument("--add", default="", help="experimental checks and rule kinds to switch on, comma separated: "
+                   + ", ".join(A.EXPERIMENTAL + R.EXPERIMENTAL))
     f.add_argument("--numeric", default="", help="whole-number columns to treat as amounts (for sums and order rules)")
     f.add_argument("--sql", help="read history from a database with this query (needs --db-env and --split-by)")
     f.add_argument("--db-env", help="environment variable holding the database connection string")

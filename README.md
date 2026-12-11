@@ -92,7 +92,7 @@ tickets) and as Markdown (for a GitHub job summary). When the check could not ru
 **The GitHub Action.**
 
 ```yaml
-- uses: mkirshad/batchgate@v0.4.0
+- uses: mkirshad/batchgate@v0.5.0
   with:
     file: data/incoming/invoices.csv
     rules: data/rules/invoices.json
@@ -142,12 +142,51 @@ rules file until the new one has passed a few days of clean batches.
 | `unique` | `order_id has no repeated values` |
 | `no_duplicate_rows` | `no fully duplicated rows` |
 | `determines` | `each store has one region` |
+| `product` (off, experimental; also per group of a small code column) | `amount = qty x price`, `liters = 0.001 x qty x ml` |
+| `non_negative` (off, experimental; inside one group it is a note) | `price never negative`, `amount never negative when kind=sale` |
 
 A rule is kept only if it held in at least 98% of rows of every past batch; its tolerance is the worst rate seen in
 history. A batch is blocked if a rule breaks clearly (above 3x its tolerance and at least 1 point more), or slightly
 while drift is unusual, or if drift alone is extreme (z > 8). It is also blocked if it is empty, if a column the rules
 read is missing, or if a column no longer holds its type (text where numbers were). These thresholds are fixed, not
 tuned per dataset.
+
+### Two experimental kinds (0.5)
+
+`Gate.fit(..., add=["product", "non_negative"])` or `--add product,non_negative` switches them on. Without them
+nothing changes: the same rules, the same verdicts, the same rules file.
+
+- `product`: one amount column is the product of two other number columns, with a fixed number when there is one
+  (`gross = 1.17 x qty x price`). A return (a negative quantity and a negative amount) does not break it, and a line
+  with an empty quantity (a fee or a settlement) is left out. When it holds only for some groups, it is learned for
+  those groups (`amount = qty x price when kind=sale`). A factor that is one value on nearly every line, or that
+  hardly moves (a county number), takes part in no product; the same holds inside a group. The amount must equal
+  the product within one cent, so amounts rounded to whole units give no rule. On a table with more than 40 number
+  columns an amount is tried only with the 40 columns nearest to it in size, so a product can be missed there.
+- `non_negative`: an amount column that is never negative, or negative on a small share of lines in every past batch
+  (that share is then its tolerance). Zero and empty are not negative. A whole-number column is read as a code or a
+  key and gets no never-negative rule unless you name it with `--numeric name`. For a column that does have
+  negatives, the rule is also learned inside the groups of one code column that never had one (`amount never
+  negative when kind=sale`). A break inside a group is a note and never blocks.
+- A rules file holding them is format 4, and needs batchgate 0.5.0 or later.
+
+Measured on four public datasets we had already worked on, so not a clean test (history January to March 2024,
+the clean days of April to June 2024):
+
+| Dataset | Learned | Clean days blocked, without and with them |
+|---|---|---|
+| NYC yellow taxi | no product, 18 never-negative | 8 and 8 of 91 |
+| US airline on-time | no product, 15 never-negative | 0 and 0 of 91 |
+| US EIA-930 power grid | no product, 26 never-negative | 4 and 5 of 91 |
+| Iowa liquor sales | `VolumeLiters = 0.001 x BottleVolumeMl x BottlesSold`, 4 never-negative | 4 and 4 of 79 |
+
+- On the Iowa data, a quantity raised by 1 and the volume left as it was blocked 1 of 30 days without the product
+  rule and 30 of 30 with it.
+- The extra blocked day on the power grid data came from `DemandForecast never negative`, a slight break on a day of
+  unusual drift. On the same data three rules inside groups gave notes on clean days, one of them on 47 of 91 days.
+- A flipped sign was already blocked by the other rules and the drift log; the never-negative rule adds its name to
+  the alarm.
+- `fit` took 7% to 36% longer with them on, on these four datasets. Checking a batch took no longer.
 
 ## Checks beside the rules
 
@@ -175,8 +214,8 @@ BLOCK: 1 rule(s) clearly broken
   columns to be real dates: `fit` warns if a column holds dates as text. If rows normally repeat between batches
   (a third or more), it switches itself off and `fit` says so.
 - Rules files written by 0.1 and 0.2 still load; they run without these checks until you fit again.
-- Batches are never blocked by notes: values a little under their past share (`presence`), columns the batch has and
-  history did not, infinite values in number columns.
+- Batches are never blocked by notes: values a little under their past share (`presence`), a never-negative rule
+  broken inside one group, columns the batch has and history did not, infinite values in number columns.
 
 Controls:
 
