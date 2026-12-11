@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "batchgate"
-version = "0.4.0"
+version = "0.5.0"
 description = "Block bad data batches on broken rules, not on ordinary change"
 readme = "README.md"
 license = "MIT"

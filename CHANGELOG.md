@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.0
+
+Added
+- Two experimental kinds of rule, off unless switched on with `Gate.fit(..., add=["product", "non_negative"])` or
+  `batchgate fit --add product,non_negative`:
+  - `product`: an amount is the product of two number columns, with a fixed number when there is one
+    (`amount = qty x price`, `liters = 0.001 x qty x ml`), also per group of a small code column. Lines with an empty
+    quantity or price are left out, and a return (negative quantity, negative amount) holds like any line.
+  - `non_negative`: an amount column is never negative (`price never negative`), or negative on no more than its
+    past share of lines. Inside one group of a code column (`amount never negative when kind=sale`) its break is a
+    note and never blocks.
+- Nothing changes unless they are switched on: the same rules, the same verdicts, the same rules file. A rules file
+  holding them is format 4 and needs batchgate 0.5.0 or later; 0.4.0 refuses it with "written by a newer
+  batchgate".
+
 ## 0.4.0 (2026-12-11)
 
 Added

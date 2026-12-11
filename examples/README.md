@@ -11,7 +11,7 @@ Run them from this folder after `pip install batchgate`.
 - `nightly.sh`: a scheduled script around `batchgate check --report` that tells a blocked batch (exit 1) from a
   check that could not run (exit 2).
 - `github-workflow.yml`: a workflow that checks a data file with the GitHub Action
-  (`uses: mkirshad/batchgate@v0.4.0`) and keeps the report.
+  (`uses: mkirshad/batchgate@v0.5.0`) and keeps the report.
 
 The same demo from the command line:
 
