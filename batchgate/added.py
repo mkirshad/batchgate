@@ -342,14 +342,14 @@ def fit_row_count(hist):
     days = {}
     for d, df in hist:
         if d is not None:
-            days.setdefault(d.dayofweek, []).append(len(df))
+            days.setdefault(d.weekday(), []).append(len(df))
     return dict(all=_count_set([len(df) for _, df in hist]),
                 weekday={str(w): _count_set(days[w]) for w in sorted(days) if len(days[w]) >= MIN_WEEKDAY})
 
 
 def check_row_count(st, n, day=None):
-    own = st["weekday"].get(str(day.dayofweek)) if day is not None else None
-    w, name = own or st["all"], WEEKDAYS[day.dayofweek] if own else None
+    own = st["weekday"].get(str(day.weekday())) if day is not None else None
+    w, name = own or st["all"], WEEKDAYS[day.weekday()] if own else None
     usual_for, past = ("than usual for a %s" % name, name) if own else ("than usual", "batch")
     share, low, high = n / w["median"], 1 / w["stretch"], w["stretch"]
     if n < w["median"] / w["stretch"]:

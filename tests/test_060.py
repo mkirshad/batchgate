@@ -924,8 +924,8 @@ def week_hist(weeks=8, days=True, weekend=True):
     rng = np.random.default_rng(11)
     out = []
     for i, d in enumerate(pd.date_range("2024-01-01", periods=7 * weeks)):
-        n = int(rng.integers(560, 641)) if d.dayofweek >= 5 else int(rng.integers(1900, 2101))
-        if weekend or d.dayofweek < 5:
+        n = int(rng.integers(560, 641)) if d.weekday() >= 5 else int(rng.integers(1900, 2101))
+        if weekend or d.weekday() < 5:
             out.append((d if days else None, batch(d, n=n, seed=i)))
     return out
 
@@ -939,7 +939,7 @@ def band(counts):
 
 
 def counts_of(hist, weekday=None):
-    return [len(df) for d, df in hist if weekday is None or d.dayofweek == weekday]
+    return [len(df) for d, df in hist if weekday is None or d.weekday() == weekday]
 
 
 def rc(v, level=None):
@@ -977,6 +977,17 @@ def test_a_monday_with_a_sundays_rows_is_blocked_by_row_count_and_by_nothing_els
     assert b.rate == pytest.approx(600 / med) and b.tolerance == pytest.approx(1 / stretch) and b.floor is True and b.rows is None
     line = [ln for ln in str(v).splitlines() if "far fewer" in ln][0]
     assert "[row_count]" in line and "% of rows" not in line
+
+
+def test_row_count_uses_no_call_that_pandas_warns_about():
+    """pandas 3.1 warns on `Timestamp.dayofweek`; a check must not print a warning from our own lines."""
+    ours = str(Path(batchgate.__file__).parent)
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        g = Gate.fit(week_hist(), add=["row_count"])
+        g.check(batch(MON, n=600, seed=713), MON, REFS)
+        g.audit(week_hist(weeks=2))
+    assert [str(w.message) for w in seen if str(w.filename).startswith(ours)] == []
 
 
 def test_each_weekday_is_judged_against_its_own_past(counted):
