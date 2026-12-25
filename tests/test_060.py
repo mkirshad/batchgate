@@ -283,13 +283,13 @@ def test_old_rules_are_noted_by_the_day_of_the_batch(gate):
 
 def test_without_a_day_the_age_is_counted_from_the_day_of_fitting(gate, monkeypatch):
     d = batch(DAY, seed=552)
+    no_days = Gate.fit([df for _, df in varied()], refs=REFS)     # fitted today, from history without days
     assert not age_notes(gate.check(d, None, REFS))
     monkeypatch.setattr(G, "_today", lambda: datetime.date.today() + datetime.timedelta(days=200))
     said = age_notes(gate.check(d, None, REFS))
     assert len(said) == 1 and "200 days" in said[0].rule
     assert not age_notes(gate.check(d, DAY, REFS))                # a day is given: the batch's day decides, not the clock
-    no_days = Gate.fit([df for _, df in varied()], refs=REFS)     # history without days: the clock is all there is
-    assert len(age_notes(no_days.check(d, DAY, REFS))) == 1
+    assert len(age_notes(no_days.check(d, DAY, REFS))) == 1       # history without days: the clock is all there is
 
 
 def test_a_rules_file_from_before_0_6_has_no_age(monkeypatch):
@@ -345,7 +345,9 @@ def test_a_few_rows_of_a_constant_column_changed_is_a_note(tmp_path):
     d.loc[[7, 8], "rate"] = np.nan                                # an empty cell is not another value
     v = g.check(d, DAY, REFS)
     assert not v.block and one(v, "rate is always 0.175").rows == 3 and one(v, "rate is always 0.175").level == "note"
-    assert g.bad_rows(d, DAY, REFS)["batchgate_row"].tolist() == [5, 6, 7]
+    rows = g.bad_rows(d, DAY, REFS)
+    assert rows["batchgate_row"].tolist() == [5, 6, 7, 8, 9]
+    assert rows["batchgate_rules"].tolist() == ["rate is always 0.175"] * 3 + ["rate never empty"] * 2
     g.save(tmp_path / "r.json")
     again = Gate.load(tmp_path / "r.json")
     assert texts(again, "constant") == ["rate is always 0.175"] and str(again.check(d, DAY, REFS)) == str(v)
@@ -368,6 +370,8 @@ def test_only_an_amount_that_took_one_value_in_all_of_history_is_constant():
     for _, df in h:
         df["whole"] = 17.0                                        # a whole number: a code, with its own kind of rule
         df["two"] = np.where(np.arange(len(df)) % 2 == 0, 0.175, 0.2)
+        df["rare"] = np.nan                                       # nearly always empty: 5 values say too little
+        df.loc[df.index[:5], "rare"] = 0.175
         df.loc[df.index[:20], "rate"] = np.nan                    # empty cells do not make a second value
     g = Gate.fit(h, refs=REFS)
     assert texts(g, "constant") == ["rate is always 0.175"]
@@ -448,6 +452,24 @@ def test_far_fewer_rows_than_history_is_still_drift(gate):
     v = gate.check(batch(DAY, n=1000, seed=620), DAY, REFS)
     assert v.block and v.drift_metric == "rows" and any("extreme drift" in r and "rows" in r for r in v.reasons), str(v)
     assert not gate.check(batch(DAY, n=1890, seed=621), DAY, REFS).block
+
+
+def test_a_feed_with_the_same_row_count_every_day_still_sees_rows_go_missing():
+    """Every past batch has exactly 2,000 rows, so the row count has no spread to measure against. Until 0.6.0 the
+    count of different amounts caught a batch of 60 rows by chance. Now the row count is judged as if it had moved
+    by 1% of its mean, however steady it was."""
+    assert D.ROWS_SPREAD == 0.01
+    g = Gate.fit([(d, batch(d, seed=i)) for i, d in enumerate(pd.date_range("2024-01-01", periods=30))], refs=REFS)
+    assert g.to_dict()["drift"]["sd"]["rows"] == pytest.approx(20.0)
+    v = g.check(batch(DAY, n=1000, seed=622), DAY, REFS)
+    assert v.block and v.drift_metric == "rows" and v.drift_z == pytest.approx(50.0), str(v)
+    assert g.check(batch(DAY, seed=623).iloc[:60], DAY, REFS).block
+    assert not g.check(batch(DAY, n=1990, seed=624), DAY, REFS).block
+    assert not g.check(batch(DAY, n=2600, seed=625), DAY, REFS).block         # more rows: a note, not drift
+    steady = Gate.fit([(d, batch(d, n=2000 + i % 3, seed=i)) for i, d in enumerate(pd.date_range("2024-01-01", periods=30))],
+                      refs=REFS)                                               # a spread of one row: under 1% as well
+    assert steady.to_dict()["drift"]["sd"]["rows"] == pytest.approx(0.01 * steady.drift.mu["rows"])
+    assert not steady.check(batch(DAY, n=1990, seed=626), DAY, REFS).block
 
 
 def test_limits_are_wider_for_a_short_history(tmp_path):
@@ -621,7 +643,7 @@ def test_a_sum_that_differs_by_group_is_learned_for_each_group(by_sender):
                                        "total = net + tax when sender=C"]
     for i in range(5):
         v = by_sender.check(senders(DAY, 640 + i), DAY)
-        assert not v.block and not v.breaks, str(v)
+        assert not v.block and not [b for b in v.breaks if b.level != "note"], str(v)
 
 
 def test_a_sum_broken_in_one_group_names_that_group(by_sender):

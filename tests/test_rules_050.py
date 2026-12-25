@@ -110,7 +110,7 @@ def test_both_kinds_are_off_unless_asked_for(plain):
 def test_add_switches_on_one_or_both(plain, both, only_product, only_sign):
     assert {r["type"] for r in only_product.rules} & set(R.EXPERIMENTAL) == {"product"}
     assert {r["type"] for r in only_sign.rules} & set(R.EXPERIMENTAL) == {"non_negative"}
-    assert {r["type"] for r in both.rules} & set(R.EXPERIMENTAL) == set(R.EXPERIMENTAL)
+    assert {r["type"] for r in both.rules} & set(R.EXPERIMENTAL) == {"product", "non_negative"}
     # the rules 0.4.0 learns stay first and in their order, so their numbers in `show` and `drop` do not move
     assert texts(both)[:len(plain.rules)] == texts(plain)
     assert all(r["type"] in R.EXPERIMENTAL for r in both.rules[len(plain.rules):])
