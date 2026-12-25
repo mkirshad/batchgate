@@ -49,6 +49,8 @@ batchgate check today.csv -r rules.json --ref stores=stores.csv:store_id --day 2
 
 `--bad-rows` writes the broken rows (at most 10,000) with their row number and the rules each one broke. **The file
 holds real rows of your batch**: keep it only where that data may go. In Python: `gate.bad_rows(df, day, refs)`.
+With `--bad-rows` the check ends with exit code 2 and no verdict when the path is another file of the run, or when the
+batch already has a column named `batchgate_row` or `batchgate_rules`.
 A rule broken on only a few rows, under the limit of a slight break, is listed as a note with its count and never
 blocks. On data whose rules were a little broken in history, or were learned as true of all history (one value per
 key), such a note on a clean batch is ordinary. A note that comes back every day names a rule that does not quite
@@ -133,9 +135,12 @@ workflow.
 
 ## When to fit again
 
-The rules and the drift log are frozen when you fit: checked batches never change them. A batch with more rows than any
-past batch gets a note ("more rows than any past batch"), and its row count and counts of different values are not
-judged upward; fewer rows are judged as before. A batch that grows and also shifts its amounts can still drift: amounts
+The rules and the drift log are frozen when you fit: checked batches never change them. A batch with more rows than
+any past batch gets a note ("more rows than any past batch"). Growth is not judged as drift: a row count above the
+mean of history is left alone, and a count of different values above its mean is then judged as if the batch had the
+usual number of rows. Fewer rows still count as drift. The row count and the counts of different values are judged
+with a spread of at least 1% of their mean, so on a feed with a steady number of rows a batch a few percent short is
+unusual and one about 8% short is blocked. A batch that grows and also shifts its amounts can still drift: amounts
 move over time (prices rise), and a rule can stop being true. Fit again on recent history every month or two, when
 volumes change, or when you add a column. When a batch is more than 90 days later than the last day the rules were
 learned from, `check` says so in a note. Keep the old rules file until the new one has passed a few days of clean
@@ -238,11 +243,11 @@ BLOCK: 1 rule(s) clearly broken
   ones on. `presence` and `unit_signature` helped on the datasets they were built on; none of them has a result on
   unseen data yet, so treat their alarms as hints. `unit_signature` does not watch columns that swing with the season,
   and it makes checking slower on tables with large group columns.
-- `Gate.fit(..., min_hold=0.8)` or `--min-hold 0.8` (experimental) lowers the limit a candidate rule must meet in
-  every past batch from 98% to the share given; the rule's tolerance is still its worst past rate. It widens sums,
-  products and date orders. Number orders, zero-when, never-empty, reference and determines rules are proposed only
-  when they hold on about 99% of history as a whole, and that stays. A sum or product is searched on a sample of
-  history, so one right at the limit may or may not be found.
+- `Gate.fit(..., min_hold=0.8)` or `--min-hold 0.8` (experimental). It lowers the limit a rule must meet in every past
+  batch from 98% to the share given; the rule's tolerance is still its worst past rate. It widens sums, products, date
+  orders, date = batch day, no duplicated rows, never negative, and reference rules that held on 95% to 98%. Number
+  orders, zero-when, never-empty and determines rules are proposed only at about 99% of history as a whole, and that
+  stays. A sum or product is searched on a sample of history, so one right at the limit may or may not be found.
 - `resend_hash` keeps 1,000 row hashes for each of the last 90 past batches in the rules file (about 16 KB per
   batch). A batch from further back, sent again, is caught only when it is given as `previous=`. It needs date
   columns to be real dates: `fit` warns if a column holds dates as text. If rows normally repeat between batches
