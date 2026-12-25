@@ -942,11 +942,12 @@ def test_audit_counts_for_every_rule_the_newer_batches_that_broke_it(gate):
     assert set(a) == {"batches", "rules", "drift"} and a["batches"] == 10
     assert [r["number"] for r in a["rules"]] == list(range(1, len(gate.rules) + 1))
     assert [r["rule"] for r in a["rules"]] == texts(gate)
-    assert all(set(r) == {"number", "rule", "batches", "broken", "clear", "worst", "hist_max"} for r in a["rules"])
+    assert all(set(r) == {"number", "rule", "batches", "broken", "clear", "noted", "worst", "hist_max"} for r in a["rules"])
     row = [r for r in a["rules"] if r["rule"] == "tax = 0 when exempt = 1"][0]
     assert row["batches"] == 10 and row["broken"] == 10 and row["clear"] == 10 and row["hist_max"] == 0.0
     assert 0.25 < row["worst"] < 0.55
-    assert all(r["broken"] == 0 and r["clear"] == 0 and r["worst"] == 0.0 for r in a["rules"] if r is not row)
+    assert row["noted"] == 0
+    assert all(r["broken"] == 0 and r["clear"] == 0 and r["noted"] == 0 and r["worst"] == 0.0 for r in a["rules"] if r is not row)
     assert json.dumps(gate.to_dict()) == before                   # audit reads: the rules stay as they are
     assert json.loads(json.dumps(a)) == a
 
@@ -972,7 +973,7 @@ def test_audit_counts_a_missing_column_as_broken_and_a_few_rows_as_not(gate):
     few = newer()
     few[2][1].loc[few[2][1].index[:3], "total"] += 1.0            # 0.15% of one batch: a note in `check`
     row = [r for r in gate.audit(few, refs=REFS)["rules"] if r["rule"] == SUM][0]
-    assert (row["broken"], row["clear"]) == (0, 0) and row["worst"] == pytest.approx(3 / 2000)
+    assert (row["broken"], row["clear"], row["noted"]) == (0, 0, 1) and row["worst"] == pytest.approx(3 / 2000)
 
 
 def test_audit_without_days_leaves_the_day_rules_unchecked(gate):
@@ -998,6 +999,22 @@ def test_cli_audit_lists_the_rules_that_broke_and_how_to_drop_them(files, tmp_pa
     assert "channel in its 3 known values" not in out             # a rule that never broke is not listed
     assert "batchgate drop" in out and ("%d rules never broke" % (len(g.rules) - 1)) in out
     assert json.loads(Path(files["rules"]).read_text(encoding="utf-8")) == g.to_dict()       # the file is not touched
+
+
+def test_cli_audit_lists_a_rule_that_was_only_ever_a_little_over_its_history(files, tmp_path, capsys):
+    """The rule behind a small note that comes back day after day: `check` never blocks on it, `audit` names it."""
+    parts = [batch(d, n=1000, seed=880 + i) for i, d in enumerate(pd.date_range("2024-02-01", periods=10))]
+    for df in parts[:7]:
+        df.loc[5, "total"] += 1.0                                 # one row in 1,000 on seven of the ten days
+    pd.concat(parts).to_csv(tmp_path / "later.csv", index=False)
+    g = Gate.load(files["rules"])
+    assert run(["audit", files["rules"], str(tmp_path / "later.csv"), "--split-by", "invoice_time", "--ref", files["ref"]]) == 0
+    out = capsys.readouterr().out
+    line = [ln for ln in out.splitlines() if SUM in ln]
+    assert len(line) == 1 and re.match(r"\s*%d\s" % (texts(g).index(SUM) + 1), line[0]), out
+    assert "a little over its history in 7 of 10 batches" in line[0] and "worst 0.10% of rows" in line[0], out
+    assert "broken" not in line[0] and "no rule broke" not in out
+    assert ("%d rules never broke" % (len(g.rules) - 1)) in out and "batchgate drop" in out
 
 
 def test_cli_audit_of_clean_batches_and_of_a_missing_file(files, tmp_path, capsys):
