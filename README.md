@@ -48,13 +48,13 @@ batchgate check today.csv -r rules.json --ref stores=stores.csv:store_id --day 2
 ```
 
 `--bad-rows` writes the broken rows (at most 10,000) with their row number and the rules each one broke. **The file
-holds real rows of your batch**: keep it only where that data may go. In Python: `gate.bad_rows(df, day, refs)`.
-With `--bad-rows` the check ends with exit code 2 and no verdict when the path is another file of the run, or when the
-batch already has a column named `batchgate_row` or `batchgate_rules`.
-A rule broken on only a few rows, under the limit of a slight break, is listed as a note with its count and never
-blocks (a never-negative rule inside one group is noted from the slight limit up only). On data whose rules were a little broken in history, or were learned as true of all history (one value per
-key), such a note on a clean batch is ordinary. A note that comes back every day names a rule that does not quite
-hold: `batchgate audit` names the rule and `batchgate drop` removes it.
+holds real rows of your batch**: keep it only where that data may go. In Python: `gate.bad_rows(df, day, refs)`. With
+`--bad-rows` the check ends with exit code 2 and no verdict when the path is another file of the run, or when the
+batch already has a column named `batchgate_row` or `batchgate_rules`. A rule broken on only a few rows, under the
+limit of a slight break, is listed as a note with its count and never blocks (a never-negative rule inside one group
+is noted from the slight limit up only). On data whose rules were a little broken in history, or were learned as true
+of all history (one value per key), such a note on a clean batch is ordinary. A note that comes back every day names a
+rule that does not quite hold: `batchgate audit` names the rule and `batchgate drop` removes it.
 
 `fit` takes one file per batch (a pattern such as `"past/*.csv"` is expanded, oldest name first), or one file with
 `--split-by`. CSV files written with another separator, decimal mark or encoding are read with `--sep ";"` (or
@@ -153,8 +153,8 @@ Before trusting old rules, ask which of them break on newer batches you know to 
 batchgate audit rules.json newer.csv --split-by order_date --ref stores=stores.csv:store_id
 ```
 
-`batchgate audit` lists each rule that broke or was a little over its history, on how many batches and on what share of
-rows, and how to drop it. It changes nothing. In Python: `gate.audit(newer_batches, refs)`.
+`batchgate audit` lists each rule that broke or was noted for being a little over its history, on how many batches and
+on what share of rows, and how to drop it. It changes nothing. In Python: `gate.audit(newer_batches, refs)`.
 
 A rules file written by an earlier version keeps the verdicts that version gave: the drift log's new way of judging
 comes with a new fit.
@@ -247,9 +247,9 @@ BLOCK: 1 rule(s) clearly broken
 - `Gate.fit(..., min_hold=0.8)` or `--min-hold 0.8` (experimental). It lowers the limit a rule must meet in every past
   batch from 98% to the share given; the rule's tolerance is still its worst past rate. It widens sums, products, date
   orders, date = batch day, no date after the batch day, no repeated values, no duplicated rows, never negative, and
-  reference rules that held on 95% to 98%. Number
-  orders, zero-when, never-empty and determines rules are proposed only at about 99% of history as a whole, and that
-  stays. A sum or product is searched on a sample of history, so one right at the limit may or may not be found.
+  reference rules that held on 95% to 98%. Number orders, zero-when, never-empty and determines rules are proposed
+  only at about 99% of history as a whole, and that stays. A sum or product is searched on a sample of history, so one
+  right at the limit may or may not be found.
 - `resend_hash` keeps 1,000 row hashes for each of the last 90 past batches in the rules file (about 16 KB per
   batch). A batch from further back, sent again, is caught only when it is given as `previous=`. It needs date
   columns to be real dates: `fit` warns if a column holds dates as text. If rows normally repeat between batches
@@ -289,18 +289,17 @@ three, through `resend_hash`. No clean batch changed its verdict between 0.2 and
 blocked is still blocked.
 
 **0.6.0** was run on the same batches, on the Iowa data (see below), and on batches with half or nine tenths of their
-rows missing: 3,264 batches, none of them a clean test. A new 0.6.0 fit gives the verdict 0.5.0 gave on 3,253 of
-them. The same clean batches are blocked (8, 0 and 4 of 91; Iowa 4 of 79). Eleven faulty batches are no longer
-blocked: ten with a drift z between 6 and 8, just under the limit, and one whose slight rule breaks no longer meet
-unusual drift (z 4.1 before, 2.6 now). On the table's faults 0.6.0 catches 83.3% (taxi), 89.9% (airline) and 95.8%
-(grid). That is the price of two changes to the drift log (see "When to fit again"): a count
-of different values is judged per usual row when a batch has more rows than usual, and with a spread of at least 1%.
-What they buy shows on made-up data only: with 1.5% more rows a week, 0.5.0 blocked every clean batch from week 9,
-and 0.6.0 blocked none in 77 weeks.
+rows missing: 3,264 batches, none of them a clean test. A new 0.6.0 fit gives the verdict 0.5.0 gave on 3,253 of them.
+The same clean batches are blocked (8, 0 and 4 of 91; Iowa 4 of 79). Eleven faulty batches are no longer blocked: ten
+with a drift z between 6 and 8, just under the limit, and one whose slight rule breaks no longer meet unusual drift (z
+4.1 before, 2.6 now). On the table's faults 0.6.0 catches 83.3% (taxi), 89.9% (airline) and 95.8% (grid). That is the
+price of two changes to the drift log (see "When to fit again"): a count of different values is judged per usual row
+when a batch has more rows than usual, and with a spread of at least 1%. What they buy shows on made-up data only:
+with 1.5% more rows a week, 0.5.0 blocked every clean batch from week 9, and 0.6.0 blocked none in 77 weeks.
 
 The small notes of 0.6.0 came on 5 of 91 clean days (grid), 20 of 91 (taxi), 75 of 91 (airline) and 73 of 79 (Iowa).
-On the last two it is mostly one rule a day, of the kind "each key has one value": true of all history when it was learned,
-and a little broken by later data. `batchgate audit` names such a rule and `batchgate drop` removes it.
+On the last two it is mostly one rule a day, of the kind "each key has one value": true of all history when it was
+learned, and a little broken by later data. `batchgate audit` names such a rule and `batchgate drop` removes it.
 
 How to read this honestly:
 
