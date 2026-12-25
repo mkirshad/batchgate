@@ -101,10 +101,10 @@ def only_sign():
 # ---------------------------------------------------------------- switching them on
 
 def test_both_kinds_are_off_unless_asked_for(plain):
-    assert R.EXPERIMENTAL == ("product", "non_negative")
+    assert R.EXPERIMENTAL[:2] == ("product", "non_negative")            # 0.6.0 adds a third after them
     assert not set(R.EXPERIMENTAL) & set(R.KINDS)
     assert not [r for r in plain.rules if r["type"] in R.EXPERIMENTAL]
-    assert plain.to_dict()["format"] == 3                       # a rules file without them is as 0.4.0 wrote it
+    assert plain.to_dict()["format"] == 5                       # since 0.6.0 every newly fitted file is format 5
 
 
 def test_add_switches_on_one_or_both(plain, both, only_product, only_sign):
@@ -406,7 +406,7 @@ def test_a_note_rule_stays_a_note_when_its_column_is_missing():
 def test_save_and_load_keep_the_new_rules(both, tmp_path):
     both.save(tmp_path / "r.json")
     d = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
-    assert d["format"] == 4                    # 0.4.0 refuses the file with "written by a newer batchgate"
+    assert d["format"] == 5                    # 4 until 0.6.0; older versions refuse it: "written by a newer batchgate"
     liters = next(r for r in d["rules"] if r["type"] == "product" and r["a"] == "liters")
     assert liters["k"] == 0.001 and liters["parts"] == ["qty", "ml"]
     again = Gate.load(tmp_path / "r.json")
@@ -418,7 +418,7 @@ def test_save_and_load_keep_the_new_rules(both, tmp_path):
 
 def test_a_file_from_a_later_format_is_still_refused(both, tmp_path):
     d = both.to_dict()
-    d["format"] = 5
+    d["format"] = 6
     (tmp_path / "later.json").write_text(json.dumps(d), encoding="utf-8")
     with pytest.raises(ValueError, match="newer batchgate"):
         Gate.load(tmp_path / "later.json")
@@ -453,7 +453,7 @@ def test_cli_fit_show_check_and_info(tmp_path, capsys):
     assert "amount = qty x price" in capsys.readouterr().out
     assert run(["info", rules]) == 0
     out = capsys.readouterr().out
-    assert "format 4" in out and "product 3" in out and re.search(r"non_negative \d", out), out
+    assert "format 5" in out and "product 3" in out and re.search(r"non_negative \d", out), out
     assert "amount" not in out and "qty" not in out                          # counts only, as before
 
 
@@ -470,8 +470,7 @@ def test_cli_refuses_an_unknown_name_and_help_lists_the_new_ones(tmp_path, capsy
 # ---------------------------------------------------------------- the version and the words
 
 def test_version_and_words_of_0_5_0():
-    assert batchgate.__version__ == "0.5.0"
-    assert 'version = "0.5.0"' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert tuple(int(x) for x in batchgate.__version__.split(".")[:2]) >= (0, 5)
     log = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "## 0.5.0" in log and log.index("## 0.5.0") < log.index("## 0.4.0")
     entry = log.split("## 0.5.0", 1)[1].split("\n## ", 1)[0]

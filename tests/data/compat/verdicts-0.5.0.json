@@ -1,0 +1,144 @@
+{
+ "good": {
+  "block": false,
+  "reasons": [],
+  "breaks": [],
+  "drift_z": 2.9772041673757843,
+  "drift_metric": "qty.mean"
+ },
+ "tax_dropped": {
+  "block": true,
+  "reasons": [
+   "1 rule(s) clearly broken",
+   "extreme drift (z 12.2 on tax.distinct)"
+  ],
+  "breaks": [
+   {
+    "rule": "total = net + tax + shipping",
+    "rate": 0.24666666666666667,
+    "tolerance": 0.0,
+    "level": "clear",
+    "source": "rule"
+   }
+  ],
+  "drift_z": 12.23098955558667,
+  "drift_metric": "tax.distinct"
+ },
+ "one_bad_row": {
+  "block": false,
+  "reasons": [],
+  "breaks": [
+   {
+    "rule": "total = net + tax + shipping",
+    "rate": 0.0033333333333333335,
+    "tolerance": 0.0,
+    "level": "slight",
+    "source": "rule"
+   }
+  ],
+  "drift_z": 2.9772041673757843,
+  "drift_metric": "qty.mean"
+ },
+ "unit": {
+  "block": true,
+  "reasons": [
+   "extreme drift (z 4391.7 on shipping.sd)"
+  ],
+  "breaks": [],
+  "drift_z": 4391.715272864786,
+  "drift_metric": "shipping.sd"
+ },
+ "unknown_channel": {
+  "block": true,
+  "reasons": [
+   "1 rule(s) clearly broken"
+  ],
+  "breaks": [
+   {
+    "rule": "channel in its 3 known values",
+    "rate": 0.05,
+    "tolerance": 0.0,
+    "level": "clear",
+    "source": "rule"
+   }
+  ],
+  "drift_z": 2.9772041673757843,
+  "drift_metric": "qty.mean"
+ },
+ "thin_channel": {
+  "block": false,
+  "reasons": [],
+  "breaks": [],
+  "drift_z": 2.9772041673757843,
+  "drift_metric": "qty.mean"
+ },
+ "again": {
+  "block": true,
+  "reasons": [
+   "1 rule(s) clearly broken"
+  ],
+  "breaks": [
+   {
+    "rule": "100% of rows already seen in the previous batch (dates left out)",
+    "rate": 1.0,
+    "tolerance": 0.0,
+    "level": "clear",
+    "source": "resend_hash"
+   }
+  ],
+  "drift_z": 2.9772041673757843,
+  "drift_metric": "qty.mean"
+ },
+ "lost_column": {
+  "block": true,
+  "reasons": [
+   "5 rule(s) clearly broken"
+  ],
+  "breaks": [
+   {
+    "rule": "total = net + tax + shipping (column missing)",
+    "rate": 1.0,
+    "tolerance": 0.0,
+    "level": "clear",
+    "source": "rule"
+   },
+   {
+    "rule": "tax <= net (column missing)",
+    "rate": 1.0,
+    "tolerance": 0.0,
+    "level": "clear",
+    "source": "rule"
+   },
+   {
+    "rule": "tax <= total (column missing)",
+    "rate": 1.0,
+    "tolerance": 0.0,
+    "level": "clear",
+    "source": "rule"
+   },
+   {
+    "rule": "tax = 0 when exempt = 1 (column missing)",
+    "rate": 1.0,
+    "tolerance": 0.0,
+    "level": "clear",
+    "source": "rule"
+   },
+   {
+    "rule": "tax never empty (column missing)",
+    "rate": 1.0,
+    "tolerance": 0.0,
+    "level": "clear",
+    "source": "rule"
+   }
+  ],
+  "drift_z": 2.9772041673757843,
+  "drift_metric": "qty.mean"
+ },
+ "no_day": {
+  "block": false,
+  "reasons": [],
+  "breaks": [],
+  "drift_z": 2.9772041673757843,
+  "drift_metric": "qty.mean"
+ }
+}
