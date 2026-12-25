@@ -485,7 +485,7 @@ def test_a_constant_read_with_less_precision_is_the_same_value_and_a_small_chang
     as32["rate"] = as32["rate"].astype("float32")
     assert not large.check(as32, DAY, REFS).block
     zero = rated_gate(0.0, kinds={"rate": "numeric"})             # a column of 0.0 is read as a code unless told
-    assert texts(zero, "constant") == ["rate is always 0.0"]
+    assert texts(zero, "constant") == ["rate is always 0"]
     assert not zero.check(rated(DAY, 579, 0.0), DAY, REFS).breaks
     assert zero.check(rated(DAY, 580, 0.01), DAY, REFS).block
     tiny = rated_gate(1.5e-12)

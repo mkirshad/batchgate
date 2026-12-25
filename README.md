@@ -140,7 +140,7 @@ any past batch gets a note ("more rows than any past batch"). Growth is not judg
 mean of history is left alone, and a count of different values above its mean is then judged as if the batch had the
 usual number of rows. Fewer rows still count as drift. The row count and the counts of different values are judged
 with a spread of at least 1% of their mean, so on a feed with a steady number of rows a batch a few percent short is
-unusual and one about 8% short is blocked. A batch that grows and also shifts its amounts can still drift: amounts
+unusual and one about 8% short is blocked (with 29 or more past batches; with fewer the limits are wider). A batch that grows and also shifts its amounts can still drift: amounts
 move over time (prices rise), and a rule can stop being true. Fit again on recent history every month or two, when
 volumes change, or when you add a column. When a batch is more than 90 days later than the last day the rules were
 learned from, `check` says so in a note. Keep the old rules file until the new one has passed a few days of clean
@@ -285,6 +285,19 @@ A thirteenth fault, **yesterday's batch delivered again with today's date** (30 
 the table. 0.2 blocked it on 10%, 0% and 10% of days (taxi, airline, grid); 0.3 blocks it on 100% of days on all
 three, through `resend_hash`. No clean batch changed its verdict between 0.2 and 0.3, and every faulty batch 0.2
 blocked is still blocked.
+
+**0.6.0** was run on the same batches, on the Iowa data (see below), and on batches with half or nine tenths of their
+rows missing: 3,264 batches, none of them a clean test. A new 0.6.0 fit gives the verdict 0.5.0 gave on 3,253 of
+them. The same clean batches are blocked (8, 0 and 4 of 91; Iowa 4 of 79). Eleven faulty batches are no longer
+blocked, each with a drift z between 6 and 8, just under the limit: on the table's faults 0.6.0 catches 83.3% (taxi),
+89.9% (airline) and 95.8% (grid). That is the price of two changes to the drift log (see "When to fit again"): a count
+of different values is judged per usual row when a batch has more rows than usual, and with a spread of at least 1%.
+What they buy shows on made-up data only: with 1.5% more rows a week, 0.5.0 blocked every clean batch from week 9,
+and 0.6.0 blocked none in 77 weeks.
+
+The small notes of 0.6.0 came on 5 of 91 clean days (grid), 20 of 91 (taxi), 75 of 91 (airline) and 73 of 79 (Iowa).
+On the last two it is one rule a day, of the kind "each key has one value": true of all history when it was learned,
+and a little broken by later data. `batchgate audit` names such a rule and `batchgate drop` removes it.
 
 How to read this honestly:
 

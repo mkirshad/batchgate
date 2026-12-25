@@ -13,7 +13,7 @@ format 5, which 0.5.0 refuses with "written by a newer batchgate".
   - a metric that had no spread in history gives no z;
   - the row count and the counts of different values are judged with a spread of at least 1% of their mean (a count of
     different values that never moved gives no z). On a feed with a steady number of rows, a batch a few percent short
-    is unusual and one about 8% short is blocked;
+    is unusual and one about 8% short is blocked (with 29 or more past batches);
   - infinite values are left out of means and spreads, in history and in the checked batch.
 - The rule `constant`: an amount column that held one value in all of history, with at least 30 values in every past
   batch, must keep it (`rate is always 0.175`). On 0.5.0 a clean batch could be blocked through such a column (five
@@ -52,6 +52,10 @@ Richer (all experimental, off unless asked for, with no result on unseen data ye
   rules are proposed only at about 99% of history as a whole, and that stays. A sum or product is searched on a sample
   of history, so one right at the limit may or may not be found.
 - `not_after_day` (`add=["not_after_day"]`): no date after the batch's own day, for feeds with late rows.
+
+Measured (on data seen before, so not a clean test): on 3,264 batches of four public data sets a new 0.6.0 fit gives the
+verdict 0.5.0 gave on 3,253. The same clean batches are blocked; eleven faulty batches with a drift z between 6 and 8
+are no longer blocked. The README has the numbers.
 
 Known limits
 - A rules file from before 0.6.0 still stops with an error on a nullable `Float64` column holding infinite values, as
