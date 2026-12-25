@@ -18,7 +18,7 @@ from test_gate import REFS, STORES, batch
 ROOT = Path(__file__).resolve().parents[1]
 DAY = "2024-02-01"
 NEXT = "2024-02-02"
-BREAK_KEYS = {"rule", "rate", "tolerance", "level", "source", "floor"}
+BREAK_KEYS = {"rule", "rate", "tolerance", "level", "source", "floor", "rows"}        # "rows" since 0.6.0
 
 
 def run(args):

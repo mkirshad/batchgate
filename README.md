@@ -14,12 +14,12 @@ on every holiday, weekend and busy day, so teams learn to ignore them.
 batchgate learns rules that held in **every** past batch (for example `total = net + tax + shipping`,
 `store in stores table`, `tax = 0 when exempt = 1`, `each store has one region`), freezes them in a file, and blocks
 a new batch only when one of those rules breaks. Ordinary drift is logged; only extreme drift blocks on its own.
-Every alarm says which rule broke and on what share of rows.
+Every alarm says which rule broke and on how many rows, and those rows can be written to a file.
 
 ```
 BLOCK: 1 rule(s) clearly broken
-  clear  total = net + tax + shipping  (10.12% of rows, history at most 0.00%)
-  drift: largest z 2.1 on tax.mean
+  clear  total = net + tax + shipping  (36 rows, 9.00%; history at most 0.00%)
+  drift: largest z 3.7 on tax.distinct
 ```
 
 ## Install
@@ -42,7 +42,19 @@ batchgate drop rules.json 12       # remove a rule you do not want
 
 # check today's batch: exit code 0 = pass, 1 = block, 2 = the check could not run
 batchgate check today.csv -r rules.json --ref stores=stores.csv:store_id --day 2024-04-01 --previous yesterday.csv
+
+# the same, and write the rows that broke a rule to a file
+batchgate check today.csv -r rules.json --ref stores=stores.csv:store_id --day 2024-04-01 --bad-rows bad-rows.csv
 ```
+
+`--bad-rows` writes the broken rows (at most 10,000) with their row number and the rules each one broke. **The file
+holds real rows of your batch**: keep it only where that data may go. In Python: `gate.bad_rows(df, day, refs)`. With
+`--bad-rows` the check ends with exit code 2 and no verdict when the path is another file of the run, or when the
+batch already has a column named `batchgate_row` or `batchgate_rules`. A rule broken on only a few rows, under the
+limit of a slight break, is listed as a note with its count and never blocks (a never-negative rule inside one group
+is noted from the slight limit up only). On data whose rules were a little broken in history, or were learned as true
+of all history (one value per key), such a note on a clean batch is ordinary. A note that comes back every day names a
+rule that does not quite hold: `batchgate audit` names the rule and `batchgate drop` removes it.
 
 `fit` takes one file per batch (a pattern such as `"past/*.csv"` is expanded, oldest name first), or one file with
 `--split-by`. CSV files written with another separator, decimal mark or encoding are read with `--sep ";"` (or
@@ -86,13 +98,14 @@ give the same in Python.
 ## In a pipeline
 
 **A report file.** `batchgate check ... --report out.json --report out.md` writes the verdict as JSON (for logs and
-tickets) and as Markdown (for a GitHub job summary). When the check could not run, the report says why. In Python,
+tickets) and as Markdown (for a GitHub job summary). When the check could not run, the report says why. A report
+path that is the batch, the rules file, a `--ref` file or the `--previous` file is refused (exit code 2). In Python,
 `verdict.to_dict()` gives the same JSON.
 
 **The GitHub Action.**
 
 ```yaml
-- uses: mkirshad/batchgate@v0.5.0
+- uses: mkirshad/batchgate@v0.6.0
   with:
     file: data/incoming/invoices.csv
     rules: data/rules/invoices.json
@@ -123,10 +136,28 @@ workflow.
 
 ## When to fit again
 
-The rules and the drift log are frozen when you fit: checked batches never change them. As volumes grow, clean
-batches drift away from the log (more rows, more distinct values) and one day an ordinary batch is blocked on drift
-alone. Fit again on recent history every month or two, when volumes change, or when you add a column. Keep the old
-rules file until the new one has passed a few days of clean batches.
+The rules and the drift log are frozen when you fit: checked batches never change them. A batch with more rows than
+any past batch gets a note ("more rows than any past batch"). Growth is not judged as drift: a row count above the
+mean of history is left alone, and a count of different values above its mean is then judged as if the batch had the
+usual number of rows. Fewer rows still count as drift. The row count and the counts of different values are judged
+with a spread of at least 1% of their mean, so on a feed with a steady number of rows a batch a few percent short is
+unusual and one about 8% short is blocked (with 29 or more past batches; with fewer the limits are wider). A batch
+that grows and also shifts its amounts can still drift: amounts move over time (prices rise), and a rule can stop
+being true. Fit again on recent history every month or two, when volumes change, or when you add a column. When a
+batch is more than 90 days later than the last day the rules were learned from, `check` says so in a note. Keep the
+old rules file until the new one has passed a few days of clean batches.
+
+Before trusting old rules, ask which of them break on newer batches you know to be clean (experimental):
+
+```bash
+batchgate audit rules.json newer.csv --split-by order_date --ref stores=stores.csv:store_id
+```
+
+`batchgate audit` lists each rule that broke or was noted for being a little over its history, on how many batches and
+on what share of rows, and how to drop it. It changes nothing. In Python: `gate.audit(newer_batches, refs)`.
+
+A rules file written by an earlier version keeps the verdicts that version gave: the drift log's new way of judging
+comes with a new fit.
 
 ## Rules it looks for
 
@@ -142,14 +173,15 @@ rules file until the new one has passed a few days of clean batches.
 | `unique` | `order_id has no repeated values` |
 | `no_duplicate_rows` | `no fully duplicated rows` |
 | `determines` | `each store has one region` |
+| `constant` (an amount column that held one value in all of history, at least 30 times in every batch) | `rate is always 0.175` |
 | `product` (off, experimental; also per group of a small code column) | `amount = qty x price`, `liters = 0.001 x qty x ml` |
 | `non_negative` (off, experimental; inside one group it is a note) | `price never negative`, `amount never negative when kind=sale` |
 
 A rule is kept only if it held in at least 98% of rows of every past batch; its tolerance is the worst rate seen in
 history. A batch is blocked if a rule breaks clearly (above 3x its tolerance and at least 1 point more), or slightly
-while drift is unusual, or if drift alone is extreme (z > 8). It is also blocked if it is empty, if a column the rules
-read is missing, or if a column no longer holds its type (text where numbers were). These thresholds are fixed, not
-tuned per dataset.
+while drift is unusual, or if drift alone is extreme (z > 8; the limits are wider when history has under 29 batches).
+It is also blocked if it is empty, if a column the rules read is missing, or if a column no longer holds its type (text
+where numbers were). These thresholds are fixed, not tuned per dataset.
 
 ### Two experimental kinds (0.5)
 
@@ -168,7 +200,7 @@ nothing changes: the same rules, the same verdicts, the same rules file.
   key and gets no never-negative rule unless you name it with `--numeric name`. For a column that does have
   negatives, the rule is also learned inside the groups of one code column that never had one (`amount never
   negative when kind=sale`). A break inside a group is a note and never blocks.
-- A rules file holding them is format 4, and needs batchgate 0.5.0 or later.
+- A rules file that 0.5.0 wrote with them is format 4. Every new fit since 0.6.0 is format 5, which 0.5.0 refuses.
 
 Measured on four public datasets we had already worked on, so not a clean test (history January to March 2024,
 the clean days of April to June 2024):
@@ -190,7 +222,7 @@ the clean days of April to June 2024):
 
 ## Checks beside the rules
 
-Some faults break no rule. Two checks for them are on by default since 0.3; two more are experimental.
+Some faults break no rule. Two checks for them are on by default since 0.3; the others are experimental.
 
 | Check | Default | What it catches |
 |---|---|---|
@@ -198,24 +230,35 @@ Some faults break no rule. Two checks for them are on by default since 0.3; two 
 | `resend_hash` | on | A batch whose rows, dates left out, were already delivered: yesterday's file sent again with today's date, or an old batch sent again. Give the batch accepted before this one as `previous=` (`--previous`) to catch the first case. |
 | `presence` | off, experimental | A value that is in every usual past batch (a region, a carrier) is gone, or has fallen to under a third of its smallest past share. Smaller falls are listed as notes and never block. |
 | `unit_signature` | off, experimental | A number column, or one group of it, moved by one common factor close to a unit-conversion constant (1.609, 2.54, 1000 ...). The alarm names the constant. |
+| `row_count` | off, experimental | Far fewer or far more rows than usual, against past batches of the same weekday when there are at least 4 of them, else against all: a Monday with a Sunday's rows. A count just outside history is a note. |
+| `not_after_day` | off, experimental | Dates after the batch's own day, in feeds with late rows where "date = batch day" does not hold. It is a kind of rule (`date(event_time) <= batch day`), learned for time columns without that stronger rule, and is checked only when the day is given. |
 
 ```
 BLOCK: 1 rule(s) clearly broken
   clear  100% of rows already seen in the previous batch (dates left out)  (100.00% of rows, history at most 0.00%)  [resend_hash]
-  drift: largest z 2.0 on total.distinct
+  drift: largest z 2.3 on tax.mean
 ```
 
 - `Gate.fit(..., skip=["resend_hash"])` or `--skip resend_hash,completeness_all` leaves a default check out.
-- `Gate.fit(..., add=["presence", "unit_signature"])` or `--add presence,unit_signature` switches the experimental
-  ones on. They helped on the datasets they were built on and have no result on unseen data yet, so treat their
-  alarms as hints. `unit_signature` does not watch columns that swing with the season, and it makes checking slower
-  on tables with large group columns.
-- `resend_hash` keeps 1,000 row hashes per past batch in the rules file (about 16 KB per batch). It needs date
+- `Gate.fit(..., add=["presence", "row_count"])` or `--add presence,row_count,not_after_day` switches the experimental
+  ones on. `presence` and `unit_signature` helped on the datasets they were built on; none of them has a result on
+  unseen data yet, so treat their alarms as hints. `unit_signature` does not watch columns that swing with the season,
+  and it makes checking slower on tables with large group columns.
+- `Gate.fit(..., min_hold=0.8)` or `--min-hold 0.8` (experimental). It lowers the limit a rule must meet in every past
+  batch from 98% to the share given; the rule's tolerance is still its worst past rate. It widens sums, products, date
+  orders, date = batch day, no date after the batch day, no repeated values, no duplicated rows, never negative, and
+  reference rules that held on 95% to 98%. Number orders, zero-when, never-empty and determines rules are proposed
+  only at about 99% of history as a whole, and that stays. A sum or product is searched on a sample of history, so one
+  right at the limit may or may not be found.
+- `resend_hash` keeps 1,000 row hashes for each of the last 90 past batches in the rules file (about 16 KB per
+  batch). A batch from further back, sent again, is caught only when it is given as `previous=`. It needs date
   columns to be real dates: `fit` warns if a column holds dates as text. If rows normally repeat between batches
   (a third or more), it switches itself off and `fit` says so.
 - Rules files written by 0.1 and 0.2 still load; they run without these checks until you fit again.
-- Batches are never blocked by notes: values a little under their past share (`presence`), a never-negative rule
-  broken inside one group, columns the batch has and history did not, infinite values in number columns.
+- Batches are never blocked by notes: a rule broken a little above its history but under the limit of a slight break
+  (the five largest are listed, the rest counted), more rows than any past batch, rules more than 90 days old, values a
+  little under their past share (`presence`), a never-negative rule broken inside one group, columns the batch has and
+  history did not, infinite values in number columns.
 
 Controls:
 
@@ -245,6 +288,19 @@ the table. 0.2 blocked it on 10%, 0% and 10% of days (taxi, airline, grid); 0.3 
 three, through `resend_hash`. No clean batch changed its verdict between 0.2 and 0.3, and every faulty batch 0.2
 blocked is still blocked.
 
+**0.6.0** was run on the same batches, on the Iowa data (see below), and on batches with half or nine tenths of their
+rows missing: 3,264 batches, none of them a clean test. A new 0.6.0 fit gives the verdict 0.5.0 gave on 3,253 of them.
+The same clean batches are blocked (8, 0 and 4 of 91; Iowa 4 of 79). Eleven faulty batches are no longer blocked: ten
+with a drift z between 6 and 8, just under the limit, and one whose slight rule breaks no longer meet unusual drift (z
+4.1 before, 2.6 now). On the table's faults 0.6.0 catches 83.3% (taxi), 89.9% (airline) and 95.8% (grid). That is the
+price of two changes to the drift log (see "When to fit again"): a count of different values is judged per usual row
+when a batch has more rows than usual, and with a spread of at least 1%. What they buy shows on made-up data only:
+with 1.5% more rows a week, 0.5.0 blocked every clean batch from week 9, and 0.6.0 blocked none in 77 weeks.
+
+The small notes of 0.6.0 came on 5 of 91 clean days (grid), 20 of 91 (taxi), 75 of 91 (airline) and 73 of 79 (Iowa).
+On the last two it is mostly one rule a day, of the kind "each key has one value": true of all history when it was
+learned, and a little broken by later data. `batchgate audit` names such a rule and `batchgate drop` removes it.
+
 How to read this honestly:
 
 - The drift monitor is a re-implementation in the style of Deequ's anomaly checks, not Deequ itself.
@@ -264,12 +320,18 @@ How to read this honestly:
   loses half its rows is still missed.
 
 **Where it is weak.** Faults that keep every rule true are left to the drift log: a unit change on a column with no
-rule, rows that are simply missing, a group that loses part of its rows, a number column emptied on a small share of
-rows when it already had gaps. Data whose rules are only nearly true
-gives fewer rules (the grid's generation-by-fuel sum holds on 82% of rows). Rules learned in winter can break in
+rule, a group that loses part of its rows, a number column emptied on a small share of rows when it already had gaps.
+Rows that are simply missing are seen by the drift log only when the batch is small against all of history, so a Monday
+with a Sunday's rows passes; `row_count` (experimental) looks at the count by weekday. Data whose rules are only nearly
+true gives fewer rules (the grid's generation-by-fuel sum holds on 82% of rows) unless `--min-hold` (experimental)
+lowers the limit. None of the experimental parts has a result on unseen data yet. Rules learned in winter can break in
 summer (all grid false alarms are of this kind): learn from history that covers the seasons you will check, and drop
-rules that turn out to be seasonal. Order rules between unrelated columns (`delay <= distance`) are harmless noise;
-`--skip order` removes them.
+rules that turn out to be seasonal (`batchgate audit` finds them on later batches). Order rules between unrelated
+columns (`delay <= distance`) are harmless noise; `--skip order` removes them.
+
+In a batch with more rows than usual, the drift log sees new values only when the count of different values grew
+faster than the rows did: 30% more rows hide up to 30% more different values (0.5.0 blocked such a batch, and blocked
+clean growth as well). A `domain` or `reference` rule on the column still catches values it has not seen.
 
 ## Reporting a problem
 

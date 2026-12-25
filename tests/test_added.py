@@ -46,8 +46,8 @@ def sources(v):
 
 
 def test_default_has_the_two_proven_checks_and_they_can_be_skipped(base, default):
-    assert sorted(default.added) == ["completeness_all", "resend_hash"] and default.to_dict()["format"] == 3
-    assert base.added == {} and "added" not in base.to_dict() and base.to_dict()["format"] == 2
+    assert sorted(default.added) == ["completeness_all", "resend_hash"] and default.to_dict()["format"] == 5
+    assert base.added == {} and "added" not in base.to_dict() and base.to_dict()["format"] == 5    # 3 and 2 until 0.6.0
     one = Gate.fit(whist(), refs=REFS, skip=["resend_hash", "order"])
     assert sorted(one.added) == ["completeness_all"] and not [r for r in one.rules if r["type"] == "order"]
 
