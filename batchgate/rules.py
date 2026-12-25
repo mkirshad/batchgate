@@ -41,7 +41,7 @@ import pandas as pd
 MAX_RATE = 0.02      # a rule must hold in >= 98% of rows of every history batch to be kept
 MAX_PARTS = 12       # a sum target is searched over at most this many candidate part columns (2^12 subsets)
 SUM_TOL = 0.011      # a sum holds on a row if it is within 1 cent (plus float rounding on large values)
-CONSTANT_TOL = 1e-6  # a value this near a constant, as a share of it, is the constant (a float32 column is that near)
+CONSTANT_TOL = 1e-7  # a value this near a constant, as a share of it, is the constant (float32 rounds within 6e-8)
 KINDS = ("sum", "reference", "domain", "order", "zero_when", "not_null", "batch_day", "unique",
          "no_duplicate_rows", "determines", "constant")
 EXPERIMENTAL = ("product", "non_negative", "not_after_day")      # rule kinds learned only when asked for

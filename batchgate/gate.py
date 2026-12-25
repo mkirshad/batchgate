@@ -28,6 +28,7 @@ the file holds it (a drift log of form 2, a rule or check of a new kind).
 """
 import datetime
 import json
+import re
 import warnings
 from collections import Counter
 from dataclasses import dataclass, field
@@ -115,8 +116,9 @@ def _count(n, thing):
 
 
 def _bare(source, rate, rows):
-    """The line that counts the small breaks not listed: it has no rate and no history of its own."""
-    return source == "rule" and rate == 0 and rows is None
+    """A break with no rate and no history of its own: the line that counts the small breaks not listed, or a note
+    about the batch such as the age of the rules."""
+    return source in ("rule", "batch") and rate == 0 and rows is None
 
 
 def _cls(s):
@@ -227,16 +229,22 @@ def _fitted(hist, min_hold):
     return out
 
 
+def _is_date(x):
+    """Text of the form YYYY-MM-DD that is a real date."""
+    if not isinstance(x, str) or not re.fullmatch("[0-9]{4}-[0-9]{2}-[0-9]{2}", x):
+        return False
+    try:
+        return bool(datetime.date.fromisoformat(x))
+    except ValueError:
+        return False
+
+
 def readable_fitted(f):
     """Whether a `fitted` block says when and from what the rules were learned (a file may have been edited)."""
-    try:
-        datetime.date.fromisoformat(f["on"])
-        for d in (f.get("first_day"), f.get("last_day")):
-            if d is not None:
-                datetime.date.fromisoformat(d)
-        return isinstance(f["batches"], int)
-    except (TypeError, ValueError, KeyError, AttributeError):
+    if not isinstance(f, dict) or not _is_date(f.get("on")):
         return False
+    n, days = f.get("batches"), [f.get("first_day"), f.get("last_day")]
+    return type(n) is int and n >= 1 and (days == [None, None] or all(map(_is_date, days)))
 
 
 def check_row_names(df):
@@ -509,7 +517,7 @@ class Gate:
             return None
         last = self.fitted.get("last_day")
         if day is not None and last:
-            days, since = (day - pd.Timestamp(last)).days, "learned from batches up to %s" % last
+            days, since = (day.date() - datetime.date.fromisoformat(last)).days, "learned from batches up to %s" % last
         else:
             on = self.fitted["on"]
             days, since = (_today() - datetime.date.fromisoformat(on)).days, "fitted on %s" % on

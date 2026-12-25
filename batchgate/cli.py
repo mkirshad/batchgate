@@ -244,18 +244,38 @@ def markdown(r):
     return "\n".join(lines).rstrip() + "\n"
 
 
-def _report_paths(paths):
-    """--report paths, refused before anything is read unless each ends in .json or .md."""
-    for p in paths or []:
-        if os.path.splitext(p)[1].lower() not in ENDINGS:
-            raise ValueError("--report %s: the file name must end in .json or .md" % p)
-    return list(paths or [])
-
-
 def _same_file(p, q):
     if os.path.exists(p) and os.path.exists(q):
         return os.path.samefile(p, q)
     return os.path.normcase(os.path.realpath(p)) == os.path.normcase(os.path.realpath(q))
+
+
+def _inputs(a):
+    """The files a check reads: [(what it is, path)]. A --ref written wrongly is refused later, by refs_from; until
+    then whatever in it may be a file name counts as one."""
+    out = [("the batch", a.file), ("the previous batch", a.previous), ("the rules file", a.rules)]
+    for spec in a.ref or []:
+        try:
+            out.append(("a --ref file", _ref_parts(spec)[1]))
+        except ValueError:
+            rest = spec.partition("=")[2] or spec
+            out += [("a --ref file", rest), ("a --ref file", rest.rpartition(":")[0])]
+    return [(what, path) for what, path in out if path]
+
+
+def _refuse_same(option, path, others):
+    for what, other in others:
+        if _same_file(path, other):
+            raise ValueError("%s %s: this is %s, and would be written over" % (option, path, what))
+
+
+def _report_paths(a):
+    """--report paths, refused before anything is read unless each ends in .json or .md and is no file the check reads."""
+    for p in a.report or []:
+        if os.path.splitext(p)[1].lower() not in ENDINGS:
+            raise ValueError("--report %s: the file name must end in .json or .md" % p)
+        _refuse_same("--report", p, _inputs(a))
+    return list(a.report or [])
 
 
 def _bad_rows_path(a):
@@ -265,12 +285,7 @@ def _bad_rows_path(a):
         return None
     if os.path.splitext(path)[1].lower() != ".csv":
         raise ValueError("--bad-rows %s: the file name must end in .csv" % path)
-    others = [("the batch", a.file), ("the previous batch", a.previous), ("the rules file", a.rules)]
-    others += [("a --ref file", _ref_parts(spec)[1]) for spec in a.ref or []]
-    others += [("a --report file", p) for p in a.report or []]
-    for what, other in others:
-        if other is not None and _same_file(path, other):
-            raise ValueError("--bad-rows %s: this is %s, and would be written over" % (path, what))
+    _refuse_same("--bad-rows", path, _inputs(a) + [("a --report file", p) for p in a.report or []])
     return path
 
 
@@ -461,6 +476,8 @@ def _audit(a):
         if x["broken"]:
             said = "broken in %d of %s (clear in %d)" % (x["broken"], _batches(x["batches"]), x["clear"])
             said += ", a little over in %d more" % x["noted"] if x["noted"] else ""
+        elif R.is_note(g.rules[x["number"] - 1]):        # a note by its kind, however far over
+            said = "noted in %d of %s" % (x["noted"], _batches(x["batches"]))
         else:
             said = "a little over its history in %d of %s" % (x["noted"], _batches(x["batches"]))
         print("%4d  %s    %s, worst %.2f%% of rows (history at most %.2f%%)" % (
@@ -472,7 +489,7 @@ def _audit(a):
         print("%s not checked: the batches came without a day" % ("1 rule was" if unchecked == 1 else "%d rules were" % unchecked))
     if listed:
         never = len(r["rules"]) - len(listed) - unchecked
-        print("%d rule%s never broke" % (never, "" if never == 1 else "s"))
+        print("1 rule was never over its history" if never == 1 else "%d rules were never over their history" % never)
         print("to remove a rule: batchgate drop %s NUMBER" % a.rules)
     else:
         print("no rule broke on %s" % n)
@@ -485,7 +502,7 @@ def _batches(n):
 
 def _check(a, state):
     from . import __version__
-    state["reports"] = _report_paths(a.report)          # refused before the batch is read
+    state["reports"] = _report_paths(a)          # refused before the batch is read
     bad_rows = _bad_rows_path(a)
     if (a.file is None) == (a.sql is None):
         raise ValueError("give the batch as a file or as --sql, not both" if a.file else
