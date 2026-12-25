@@ -2,8 +2,8 @@
 
 A log is judged by the form it was written in. Form 1 is every rules file from before 0.6.0, judged as it always was.
 Form 2, written by every new fit:
-  - different values are counted for code columns only (for an amount that count is the row count in disguise)
-  - more rows than history is growth, not drift: only fewer rows count
+  - more rows than history is growth, not drift: a row count above its mean gives no z, and in a batch with more rows
+    than any past batch neither does a count of different values above its mean (more rows bring more of them)
   - limits are wider for a short history (widen)
   - a metric with no spread in history gives no z, and infinite values are left out of mean and sd
   - the row count always has a spread, at least ROWS_SPREAD of its mean: a feed with the same number of rows every
@@ -26,8 +26,8 @@ def widen(batches):
     return WIDEN.get(max(batches, min(WIDEN)), 1.0)
 
 
-def metrics(df, cols, extra=(), distinct=(), finite=True):
-    """distinct: the columns whose different values are counted. finite: leave infinite values out of mean and sd."""
+def metrics(df, cols, extra=(), finite=True):
+    """finite: leave infinite values out of mean and sd."""
     m = {"rows": float(len(df))}
     for c in extra:                                  # completeness_all: every other column, whatever its kind
         if c in df.columns:
@@ -37,8 +37,7 @@ def metrics(df, cols, extra=(), distinct=(), finite=True):
             continue
         s = df[c]
         m[c + ".complete"] = float(s.notna().mean())
-        if c in distinct:
-            m[c + ".distinct"] = float(s.nunique())
+        m[c + ".distinct"] = float(s.nunique())
         if pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s):
             if finite and pd.api.types.is_float_dtype(s):
                 s = s[~np.isinf(s.to_numpy(dtype="float64", na_value=np.nan))]
@@ -63,8 +62,7 @@ class DriftLog:
         k = k or kinds(hist[0][1])
         cols = [c for c, v in k.items() if v in ("numeric", "code")]
         extra = [c for c in k if c not in cols] if all_columns else []
-        codes = {c for c in cols if k[c] == "code"}
-        H = pd.DataFrame([metrics(df, cols, extra, codes) for _, df in hist])
+        H = pd.DataFrame([metrics(df, cols, extra) for _, df in hist])
         mu, sd, rows = H.mean(), H.std(), [len(df) for _, df in hist]
         sd = sd.where(sd > NO_SPREAD * mu.abs().clip(lower=1))
         sd["rows"] = max(float(np.std(rows, ddof=1)), ROWS_SPREAD * mu["rows"])
@@ -85,14 +83,16 @@ class DriftLog:
                    d.get("form", 1), d.get("batches"), d.get("rows_min"), d.get("rows_max"))
 
     def zscores(self, df):
-        counted = {c for c in self.cols if c + ".distinct" in self.mu.index}       # what this log holds, no more
-        today = pd.Series(metrics(df, self.cols, self.extra, counted, finite=self.form != 1))
+        today = pd.Series(metrics(df, self.cols, self.extra, finite=self.form != 1))
         z = ((today - self.mu) / self.sd).abs().replace([np.inf], np.nan).fillna(0)
         z = z.reindex(self.mu.index).fillna(1e6)          # a metric missing from the batch = an anomaly
         if self.form == 1:
             return z
         if len(df) > self.mu["rows"]:
             z["rows"] = 0.0                               # growth is not a fault
+        if len(df) > self.rows_max:
+            counts = [c + ".distinct" for c in self.cols if c in df.columns]
+            z[[m for m in counts if today[m] > self.mu[m]]] = 0.0
         return z / widen(self.batches)
 
     def score(self, df):

@@ -45,7 +45,7 @@ import pandas as pd
 
 from . import added as A
 from . import rules as R
-from .gate import BAD_ROWS, Gate, as_day
+from .gate import BAD_ROWS, Gate, _bare, as_day, check_row_names, readable_fitted
 
 ISSUES = "https://github.com/mkirshad/batchgate/issues"
 ENDINGS = (".json", ".md")
@@ -159,13 +159,17 @@ def query(sql, env):
     return pd.DataFrame.from_records(rows, columns=cols, coerce_float=True)   # decimal.Decimal -> numbers
 
 
+def _ref_parts(spec):
+    name, _, rest = spec.partition("=")
+    path, _, col = rest.rpartition(":")
+    if not (name and path and col):
+        raise ValueError("--ref must look like NAME=table.csv:COLUMN")
+    return name, path, col
+
+
 def refs_from(args):
     out = {}
-    for spec in args.ref or []:
-        name, _, rest = spec.partition("=")
-        path, _, col = rest.rpartition(":")
-        if not (name and path and col):
-            raise ValueError("--ref must look like NAME=table.csv:COLUMN")
+    for name, path, col in map(_ref_parts, args.ref or []):
         table = read(path, dates=False, **_reader(args))
         if col not in table.columns:
             raise ValueError("--ref %s: %s has no column %s" % (name, path, col))
@@ -192,8 +196,8 @@ def info(path=None):
         kinds = Counter(r["type"] for r in g.rules)
         lines.append("rules file: format %s, %d rules (%s)" % (
             d.get("format"), len(g.rules), ", ".join("%s %d" % kv for kv in sorted(kinds.items())) or "none"))
-        if g.fitted:
-            lines.append(_fitted_line(g.fitted))
+        if d.get("fitted") is not None:
+            lines.append(_fitted_line(d["fitted"]))
         lines.append("checks stored: %s" % (", ".join(sorted(g.added)) or "none"))
         if g.drift is not None:
             lines.append("drift log: %d metrics on %d columns" % (len(g.drift.mu), len(g.drift.cols) + len(g.drift.extra)))
@@ -206,8 +210,10 @@ def info(path=None):
 
 def _fitted_line(f):
     """When and from what the rules were learned: no column names."""
+    if not readable_fitted(f):
+        return "fitted: unreadable"
     line = "fitted: %s on %s" % (f["on"], _batches(f["batches"]))
-    if f.get("last_day"):
+    if f.get("first_day") and f.get("last_day"):
         line += ", %s to %s" % (f["first_day"], f["last_day"])
     return line + (", min_hold %s" % f["min_hold"] if "min_hold" in f else "")
 
@@ -228,9 +234,10 @@ def markdown(r):
     if r["breaks"]:
         lines += ["| level | rule | rows | history | check |", "|---|---|---:|---:|---|"]
         for b in r["breaks"]:
-            tol = ("at least %.2f%%" if b["floor"] else "at most %.2f%%") % (100 * b["tolerance"])
-            lines.append("| %s | %s | %.2f%% | %s | %s |" % (b["level"], b["rule"].replace("|", "\\|"), 100 * b["rate"],
-                                                             tol, b["source"]))
+            rate, tol = "%.2f%%" % (100 * b["rate"]), ("at least %.2f%%" if b["floor"] else "at most %.2f%%") % (100 * b["tolerance"])
+            if _bare(b["source"], b["rate"], b["rows"]):
+                rate = tol = ""
+            lines.append("| %s | %s | %s | %s | %s |" % (b["level"], b["rule"].replace("|", "\\|"), rate, tol, b["source"]))
         lines.append("")
     if r["drift"]["metric"]:
         lines.append("Drift: largest z %.1f on %s." % (r["drift"]["z"], r["drift"]["metric"]))
@@ -245,10 +252,25 @@ def _report_paths(paths):
     return list(paths or [])
 
 
-def _bad_rows_path(path):
-    """The --bad-rows path, refused before anything is read unless it ends in .csv."""
-    if path is not None and os.path.splitext(path)[1].lower() != ".csv":
+def _same_file(p, q):
+    if os.path.exists(p) and os.path.exists(q):
+        return os.path.samefile(p, q)
+    return os.path.normcase(os.path.realpath(p)) == os.path.normcase(os.path.realpath(q))
+
+
+def _bad_rows_path(a):
+    """The --bad-rows path, refused before anything is read unless it ends in .csv and is no other file of this run."""
+    path = a.bad_rows
+    if path is None:
+        return None
+    if os.path.splitext(path)[1].lower() != ".csv":
         raise ValueError("--bad-rows %s: the file name must end in .csv" % path)
+    others = [("the batch", a.file), ("the previous batch", a.previous), ("the rules file", a.rules)]
+    others += [("a --ref file", _ref_parts(spec)[1]) for spec in a.ref or []]
+    others += [("a --report file", p) for p in a.report or []]
+    for what, other in others:
+        if other is not None and _same_file(path, other):
+            raise ValueError("--bad-rows %s: this is %s, and would be written over" % (path, what))
     return path
 
 
@@ -261,7 +283,7 @@ def write_bad_rows(path, rows):
     _make_folder(path)
     rows.head(BAD_ROWS).to_csv(path, index=False, encoding="utf-8")
     if len(rows) > BAD_ROWS:
-        return "the first {:,} of {} broken rows written to {}".format(BAD_ROWS, len(rows), path)
+        return "the first {:,} of {:,} broken rows written to {}".format(BAD_ROWS, len(rows), path)
     return "%d broken rows written to %s" % (len(rows), path)
 
 
@@ -459,7 +481,7 @@ def _batches(n):
 def _check(a, state):
     from . import __version__
     state["reports"] = _report_paths(a.report)          # refused before the batch is read
-    bad_rows = _bad_rows_path(a.bad_rows)
+    bad_rows = _bad_rows_path(a)
     if (a.file is None) == (a.sql is None):
         raise ValueError("give the batch as a file or as --sql, not both" if a.file else
                          "give the batch to check: a file, or --sql with --db-env")
@@ -474,6 +496,8 @@ def _check(a, state):
         g.drift_block = None
     refs = refs_from(a)
     df = query(a.sql, a.db_env) if a.sql else read(a.file, dates=False, **_reader(a))
+    if bad_rows:
+        check_row_names(df)                              # before any verdict is given
     if a.previous_sql:
         previous = query(a.previous_sql, a.db_env)
     elif a.previous:
@@ -482,8 +506,6 @@ def _check(a, state):
         previous = None
     v = g.check(df, day, refs, previous=previous)
     print(v)
-    if bad_rows:
-        print(write_bad_rows(bad_rows, g.bad_rows(df, day, refs, max_rows=None)))
     if g.schema and len(df) and not any(c in g.schema for c in df.columns):
         print("batchgate: none of the columns of history are in this batch; if it is a CSV file, is its separator "
               "right? (--sep)", file=sys.stderr)
@@ -492,6 +514,11 @@ def _check(a, state):
                      "day": None if day is None else str(day.date()), "rows": int(len(df))}}
     r.update(v.to_dict())
     write_reports(state["reports"], r)
+    if bad_rows:
+        try:
+            print(write_bad_rows(bad_rows, g.bad_rows(df, day, refs, max_rows=None)))
+        except Exception as e:                           # the verdict is made and reported: it stands
+            print("batchgate: the bad rows could not be written: %s" % e, file=sys.stderr)
     return 1 if v.block else 0
 
 

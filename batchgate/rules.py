@@ -41,6 +41,7 @@ import pandas as pd
 MAX_RATE = 0.02      # a rule must hold in >= 98% of rows of every history batch to be kept
 MAX_PARTS = 12       # a sum target is searched over at most this many candidate part columns (2^12 subsets)
 SUM_TOL = 0.011      # a sum holds on a row if it is within 1 cent (plus float rounding on large values)
+CONSTANT_TOL = 1e-6  # a value this near a constant, as a share of it, is the constant (a float32 column is that near)
 KINDS = ("sum", "reference", "domain", "order", "zero_when", "not_null", "batch_day", "unique",
          "no_duplicate_rows", "determines", "constant")
 EXPERIMENTAL = ("product", "non_negative", "not_after_day")      # rule kinds learned only when asked for
@@ -182,7 +183,7 @@ def _breaks(idn, df, on, day, refs):
     if t == "determines":
         return _bool(df[idn["b"]][on].astype(object) != _looked_up(idn, df)[on])
     if t == "constant":
-        return np.abs(_num(s) - idn["v"]) > 1e-9 * max(1.0, abs(idn["v"]))
+        return np.abs(_num(s) - idn["v"]) > CONSTANT_TOL * abs(idn["v"])
     if t == "product":
         with np.errstate(invalid="ignore", over="ignore"):             # infinite values are noted elsewhere
             xy = _num(df[idn["parts"][0]][on]) * _num(df[idn["parts"][1]][on])

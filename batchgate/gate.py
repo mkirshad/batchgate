@@ -85,6 +85,8 @@ class Verdict:
             elif b.rows is not None:
                 lines.append("  %-6s %s  (%s, %.2f%%; history at most %.2f%%)" % (
                     b.level, b.rule, _count(b.rows, "row"), 100 * b.rate, 100 * b.tolerance))
+            elif _bare(b.source, b.rate, b.rows):
+                lines.append("  %-6s %s" % (b.level, b.rule))
             else:
                 lines.append("  %-6s %s  (%.2f%% of rows, history at most %.2f%%)%s" % (
                     b.level, b.rule, 100 * b.rate, 100 * b.tolerance, "" if b.source == "rule" else "  [%s]" % b.source))
@@ -110,6 +112,11 @@ def _today():
 def _count(n, thing):
     """1 row, 2,000 rows."""
     return "{:,} {}{}".format(n, thing, "" if n == 1 else "s")
+
+
+def _bare(source, rate, rows):
+    """The line that counts the small breaks not listed: it has no rate and no history of its own."""
+    return source == "rule" and rate == 0 and rows is None
 
 
 def _cls(s):
@@ -220,6 +227,26 @@ def _fitted(hist, min_hold):
     return out
 
 
+def readable_fitted(f):
+    """Whether a `fitted` block says when and from what the rules were learned (a file may have been edited)."""
+    try:
+        datetime.date.fromisoformat(f["on"])
+        for d in (f.get("first_day"), f.get("last_day")):
+            if d is not None:
+                datetime.date.fromisoformat(d)
+        return isinstance(f["batches"], int)
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return False
+
+
+def check_row_names(df):
+    """Refuse a batch that has a column named as the ones bad_rows puts in front."""
+    taken = [c for c in (ROW, RULES) if c in df.columns]
+    if taken:
+        raise ValueError("the batch has a column named %s itself: rename it to list the rows that broke a rule"
+                         % " and ".join(taken))
+
+
 def _small_notes(small):
     """The largest few small breaks, and one note that counts the others."""
     small = sorted(small, key=lambda b: -b.rate)
@@ -239,7 +266,8 @@ class Gate:
         self.ref_names = list(ref_names)
         self.schema = schema or {}
         self.kinds = dict(kinds or {})       # how the rule search read each column; {} for a file from before 0.4
-        self.fitted = dict(fitted or {})     # when and from what it learned; {} for a file from before 0.6
+        # when and from what it learned; {} for a file from before 0.6, or when it cannot be read
+        self.fitted = dict(fitted) if readable_fitted(fitted) else {}
 
     # ---- learning ----
     @classmethod
@@ -422,7 +450,8 @@ class Gate:
         df, unread = self._prepare(df)
         found = [(lv, Break(t, r, h, "note" if lv == "small" else lv, rows=int(bad.sum())))
                  for t, r, h, lv, bad in self._broken(df, unread, day, refs)]
-        breaks = [b for lv, b in found if lv != "small"] + self._notes(df, day)
+        firm = [[b for lv, b in part if lv != "small"] for part in (found[:len(unread)], found[len(unread):])]
+        breaks = firm[0] + self._notes(df, day) + firm[1]                # as 0.5.0 ordered them, for equal rates
         breaks += [Break(R.describe(r) + " (column missing)", 1.0, r["hist_max"], "note" if R.is_note(r) else "clear")
                    for r in self._split_rules(df, day)[1]]
         breaks += self._added_breaks(df, day, previous)
@@ -492,13 +521,12 @@ class Gate:
         """The rows of a batch that broke a rule or a type named in the verdict of check, in the order of the batch
         and with the values as they were given. Two columns in front: batchgate_row (1 = the batch's first row) and
         batchgate_rules (what that row broke). max_rows: at most this many, the first ones; None for all."""
+        if max_rows is not None and (isinstance(max_rows, bool) or not isinstance(max_rows, (int, np.integer)) or max_rows < 0):
+            raise ValueError("max_rows must be None or a whole number of 0 or more, got %r" % (max_rows,))
         refs = refs or {}
         self._need_refs(refs)
         _check_names(df, "the batch")
-        taken = [c for c in (ROW, RULES) if c in df.columns]
-        if taken:
-            raise ValueError("the batch has a column named %s itself: rename it to list the rows that broke a rule"
-                             % " and ".join(taken))
+        check_row_names(df)
         found = []
         if len(df):
             day = None if day is None else as_day(day)
@@ -515,7 +543,7 @@ class Gate:
     def audit(self, batches, refs=None):
         """Experimental: which rules break on clean later batches, so that a rule that was only true for a season can
         be dropped before it raises a false alarm. batches: as the history of fit, but a batch may lack a column: the
-        rules that read it then count as clearly broken. Reads only: the gate stays as it is."""
+        rules that read it then count as clearly broken. What check only notes is not counted as broken. Reads only: the gate stays as it is."""
         refs = refs or {}
         self._need_refs(refs)
         hist = _batches(batches, alike=False)
@@ -531,7 +559,7 @@ class Gate:
                     continue
                 gone = any(c not in df.columns for c in R.columns(r))
                 rate = 1.0 if gone else R.rate(r, df, day, refs)
-                level = "clear" if gone else R.level(rate, r["hist_max"])
+                level = None if R.is_note(r) else "clear" if gone else R.level(rate, r["hist_max"])
                 row["batches"] += 1
                 row["broken"] += level is not None
                 row["clear"] += level == "clear"
