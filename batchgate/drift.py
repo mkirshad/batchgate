@@ -1,10 +1,30 @@
-"""Drift log: simple metric z-scores against past batches."""
+"""Drift log: simple metric z-scores against past batches.
+
+A log is judged by the form it was written in. Form 1 is every rules file from before 0.6.0, judged as it always was.
+Form 2, written by every new fit:
+  - different values are counted for code columns only (for an amount that count is the row count in disguise)
+  - more rows than history is growth, not drift: only fewer rows count
+  - limits are wider for a short history (widen)
+  - a metric with no spread in history gives no z, and infinite values are left out of mean and sd
+"""
 import numpy as np
 import pandas as pd
 from .rules import kinds
 
+NO_SPREAD = 1e-9     # form 2: a spread under this share of the mean is rounding, not spread
+# 99.865th percentile of Student's t with n - 1 degrees of freedom, times sqrt(1 + 1/n), over the same for n = 30
+WIDEN = {5: 2.17, 6: 1.78, 7: 1.57, 8: 1.44, 9: 1.35, 10: 1.29, 11: 1.24, 12: 1.2, 13: 1.17, 14: 1.15, 15: 1.13,
+         16: 1.11, 17: 1.09, 18: 1.08, 19: 1.07, 20: 1.06, 21: 1.05, 22: 1.04, 23: 1.04, 24: 1.03, 25: 1.02, 26: 1.02,
+         27: 1.01, 28: 1.01}
 
-def metrics(df, cols, extra=()):
+
+def widen(batches):
+    """How much wider the limits are for a history of this many batches: every z is divided by it."""
+    return WIDEN.get(max(batches, min(WIDEN)), 1.0)
+
+
+def metrics(df, cols, extra=(), distinct=(), finite=True):
+    """distinct: the columns whose different values are counted. finite: leave infinite values out of mean and sd."""
     m = {"rows": float(len(df))}
     for c in extra:                                  # completeness_all: every other column, whatever its kind
         if c in df.columns:
@@ -14,8 +34,11 @@ def metrics(df, cols, extra=()):
             continue
         s = df[c]
         m[c + ".complete"] = float(s.notna().mean())
-        m[c + ".distinct"] = float(s.nunique())
+        if c in distinct:
+            m[c + ".distinct"] = float(s.nunique())
         if pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s):
+            if finite and pd.api.types.is_float_dtype(s):
+                s = s[~np.isinf(s.to_numpy(dtype="float64", na_value=np.nan))]
             m[c + ".mean"] = float(s.mean()) if s.notna().any() else 0.0
             m[c + ".sd"] = float(s.std()) if s.notna().sum() > 1 else 0.0
     return m
@@ -26,9 +49,10 @@ class DriftLog:
     z-score against the past batches (the style of Deequ's OnlineNormal check). Kept as a log and as a last-resort
     block for extreme changes; ordinary drift never blocks a batch on its own."""
 
-    def __init__(self, cols, mu, sd, extra=()):
+    def __init__(self, cols, mu, sd, extra=(), form=1, batches=None, rows_min=None, rows_max=None):
         self.cols, self.mu, self.sd = cols, pd.Series(mu, dtype=float), pd.Series(sd, dtype=float)
         self.extra = list(extra)
+        self.form, self.batches, self.rows_min, self.rows_max = form, batches, rows_min, rows_max
 
     @classmethod
     def fit(cls, hist, all_columns=False, k=None):
@@ -36,23 +60,36 @@ class DriftLog:
         k = k or kinds(hist[0][1])
         cols = [c for c, v in k.items() if v in ("numeric", "code")]
         extra = [c for c in k if c not in cols] if all_columns else []
-        H = pd.DataFrame([metrics(df, cols, extra) for _, df in hist])
-        return cls(cols, H.mean(), H.std().replace(0, np.nan), extra)
+        codes = {c for c in cols if k[c] == "code"}
+        H = pd.DataFrame([metrics(df, cols, extra, codes) for _, df in hist])
+        mu, sd, rows = H.mean(), H.std(), [len(df) for _, df in hist]
+        sd = sd.where(sd > NO_SPREAD * mu.abs().clip(lower=1))
+        return cls(cols, mu, sd, extra, 2, len(hist), min(rows), max(rows))
 
     def to_dict(self):
         d = dict(cols=self.cols, mu={k: float(v) for k, v in self.mu.items()},
                  sd={k: (None if pd.isna(v) else float(v)) for k, v in self.sd.items()})
         if self.extra:
             d["extra"] = self.extra
+        if self.form != 1:
+            d.update(form=self.form, batches=self.batches, rows_min=self.rows_min, rows_max=self.rows_max)
         return d
 
     @classmethod
     def from_dict(cls, d):
-        return cls(d["cols"], d["mu"], {k: (np.nan if v is None else v) for k, v in d["sd"].items()}, d.get("extra", ()))
+        return cls(d["cols"], d["mu"], {k: (np.nan if v is None else v) for k, v in d["sd"].items()}, d.get("extra", ()),
+                   d.get("form", 1), d.get("batches"), d.get("rows_min"), d.get("rows_max"))
 
     def zscores(self, df):
-        z = ((pd.Series(metrics(df, self.cols, self.extra)) - self.mu) / self.sd).abs().replace([np.inf], np.nan).fillna(0)
-        return z.reindex(self.mu.index).fillna(1e6)       # a metric missing from the batch = an anomaly
+        counted = {c for c in self.cols if c + ".distinct" in self.mu.index}       # what this log holds, no more
+        today = pd.Series(metrics(df, self.cols, self.extra, counted, finite=self.form != 1))
+        z = ((today - self.mu) / self.sd).abs().replace([np.inf], np.nan).fillna(0)
+        z = z.reindex(self.mu.index).fillna(1e6)          # a metric missing from the batch = an anomaly
+        if self.form == 1:
+            return z
+        if len(df) > self.mu["rows"]:
+            z["rows"] = 0.0                               # growth is not a fault
+        return z / widen(self.batches)
 
     def score(self, df):
         """-> (max |z|, metric name)"""

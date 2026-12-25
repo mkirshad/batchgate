@@ -1,4 +1,4 @@
-"""Checks beside the learned rules. Two are on by default; two are experimental and switched on by name.
+"""Checks beside the learned rules. Two are on by default; three are experimental and switched on by name.
 
 On by default (leave one out with Gate.fit(..., skip=["resend_hash"])):
 
@@ -8,10 +8,11 @@ On by default (leave one out with Gate.fit(..., skip=["resend_hash"])):
                     break above a limit set from history. Pass the batch accepted before this one as
                     Gate.check(..., previous=...) to catch yesterday's file delivered again. A whole number hashes
                     the same whether it comes as an int or a float (one file holding all history gives floats as
-                    soon as a cell is empty); rules files from 0.3 keep the hashing they were written with
+                    soon as a cell is empty); rules files from 0.3 keep the hashing they were written with. Row hashes
+                    are kept for the last KEEP past batches only
 
-Experimental (off by default; Gate.fit(..., add=["presence"])). They helped on the datasets they were built on and
-have no result on unseen data yet:
+Experimental (off by default; Gate.fit(..., add=["presence"])). presence and unit_signature helped on the datasets
+they were built on; none has a result on unseen data yet:
 
   presence          each code value present in every usual past batch, with at least MIN_ROWS rows in most of them,
                     keeps a share of rows near its past minimum: below a third of it is a clear break; below the
@@ -24,6 +25,9 @@ have no result on unseen data yet:
                     naming the constant. "Close" is the larger of 3% and the column's (or group's) own largest decile
                     wobble in history; a column or group wobbling more than 25% is not watched, so it is blind where
                     values swing with the season
+  row_count         the number of rows, against past batches of the same weekday (all past batches when that weekday
+                    has fewer than MIN_WEEKDAY, or no day is given): far from the middle count is a clear break, just
+                    outside what history saw a note
 
 Prior work these build on is credited in the README. presence and unit_signature learn from the usual batches only
 (SMALL_BATCH) and a value or group needs to qualify in most of them (MOST), so one odd batch does not blind them.
@@ -37,9 +41,9 @@ import pandas as pd
 
 from . import rules as R
 
-NAMES = ("completeness_all", "presence", "unit_signature", "resend_hash")
+NAMES = ("completeness_all", "presence", "unit_signature", "resend_hash", "row_count")
 DEFAULT = ("completeness_all", "resend_hash")      # on unless skipped
-EXPERIMENTAL = ("presence", "unit_signature")     # on only when asked for
+EXPERIMENTAL = ("presence", "unit_signature", "row_count")     # on only when asked for
 
 MIN_ROWS = 20          # presence: a value is watched only if it had at least this many rows in every past batch
 QS = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
@@ -50,9 +54,13 @@ UNIT_MAX_WOBBLE = 0.25 # unit_signature: a column or group whose deciles wobble 
 MIN_GROUP_ROWS = 30    # unit_signature: a group's deciles are compared only with at least this many values
 MAX_GROUP_VALUES = 300 # unit_signature: group columns are code columns with 2 to this many values
 SAMPLE = 1000          # resend_hash: row hashes kept per past batch
+KEEP = 90              # resend_hash: hashes are kept for this many past batches, the last ones
 SMALL_BATCH = 0.25     # presence, unit_signature: past batches under this share of the median size are not learned from
 MOST = 0.95            # presence, unit_signature: "most" of the usual batches
 MAX_NOTES = 3          # presence: notes listed per batch; the rest are counted in one line
+MIN_WEEKDAY = 4        # row_count: a weekday is judged against its own past only with at least this many batches
+MIN_STRETCH = 1.5      # row_count: a count within this many times the middle count is never far from it
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 
 def pooled_kinds(hist, overrides=None):
@@ -294,7 +302,10 @@ def fit_resend(hist, cols):
                       "repeat between past batches, so a re-sent batch cannot be told apart" % (100 * worst),
                       UserWarning, stacklevel=3)
         return None
-    return dict(cols=list(cols), limit=worst, samples=[_pack(s) for s in samples], form=FORM)
+    st = dict(cols=list(cols), limit=worst, samples=[_pack(s) for s in samples[-KEEP:]], form=FORM)
+    if len(samples) > KEEP:
+        st["first"] = len(samples) - KEEP                       # how many earlier batches were let go
+    return st
 
 
 def check_resend(st, df, previous=None):
@@ -309,8 +320,47 @@ def check_resend(st, df, previous=None):
         if len(s):
             x = float(np.isin(_unpack(s) if isinstance(s, str) else np.asarray(s, dtype=np.uint64), h).mean())
             if x > share:
-                share, where = x, "past batch %d" % (j + 1)
+                share, where = x, "past batch %d" % (st.get("first", 0) + j + 1)
     if _clear(share, st["limit"]):
         return [("%.0f%% of rows already seen in %s (dates left out)" % (100 * share, where),
                  share, st["limit"], "clear", "rule")]
     return []
+
+
+# ---------------------------------------------------------------- row_count
+def _count_set(counts):
+    """What the row counts of some past batches say: the middle, the range, and how far from the middle is far (a
+    quarter beyond the furthest any batch was from the middle of the others, and at least MIN_STRETCH times)."""
+    c = np.array(counts, dtype=float)
+    others = [float(np.median(np.delete(c, i))) for i in range(len(c))]
+    furthest = max(max(x / m, m / x) for x, m in zip(c, others))
+    return dict(n=len(c), median=float(np.median(c)), min=int(c.min()), max=int(c.max()),
+                stretch=float(max(MIN_STRETCH, 1.25 * furthest)))
+
+
+def fit_row_count(hist):
+    days = {}
+    for d, df in hist:
+        if d is not None:
+            days.setdefault(d.dayofweek, []).append(len(df))
+    return dict(all=_count_set([len(df) for _, df in hist]),
+                weekday={str(w): _count_set(days[w]) for w in sorted(days) if len(days[w]) >= MIN_WEEKDAY})
+
+
+def check_row_count(st, n, day=None):
+    own = st["weekday"].get(str(day.dayofweek)) if day is not None else None
+    w, name = own or st["all"], WEEKDAYS[day.dayofweek] if own else None
+    usual_for, past = ("than usual for a %s" % name, name) if own else ("than usual", "batch")
+    share, low, high = n / w["median"], 1 / w["stretch"], w["stretch"]
+    if n < w["median"] / w["stretch"]:
+        lv, said, floor = "clear", "far fewer " + usual_for, True
+    elif n > w["median"] * w["stretch"]:
+        lv, said, floor = "clear", "far more " + usual_for, False
+    elif n < w["min"]:
+        lv, said, floor = "note", "fewer rows than any past " + past, True
+    elif n > w["max"]:
+        lv, said, floor = "note", "more rows than any past " + past, False
+    else:
+        return []
+    return [("rows: {:,}, {} (history {:,} to {:,})".format(n, said, w["min"], w["max"]),
+             share, low if floor else high, lv, "floor" if floor else "rate")]

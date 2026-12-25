@@ -15,17 +15,23 @@ reference tables, uniqueness and lookups). Rule kinds:
   unique             a key column has no repeated values inside a batch
   no_duplicate_rows  no row is an exact copy of another row of the batch
   determines         each value of a goes with one value of b (store -> region), learned as a lookup
+  constant           an amount column that held one value in all of history still holds it (rate is always 0.175)
 
-Two more kinds are experimental and learned only when asked for (Gate.fit(..., add=[...]), --add):
+Three more kinds are experimental and learned only when asked for (Gate.fit(..., add=[...]), --add):
 
   product            target == k * x * y for two other number columns (amount = qty x price; liters =
                      0.001 x qty x ml), rows with an empty target or factor left out; learned per group of one
                      code column when it holds only in some groups
   non_negative       a numeric column has no value below 0 (price never negative); inside one group of a code
                      column (amount never negative when kind=sale) its break is a note and never blocks
+  not_after_day      no date of a time column is after the batch's own day, for feeds with late rows; learned for
+                     time columns that have no batch_day rule
 
-A rule is KEPT only if its violation rate stayed small (<= MAX_RATE) in EVERY history batch. Its tolerance is
-frozen from history: new batches never move it.
+A rule is KEPT only if its violation rate stayed small (<= MAX_RATE, or 1 - min_hold when that is given) in EVERY
+history batch. Its tolerance is frozen from history: new batches never move it.
+
+broken_rows() is the one definition of a broken row: the rate of a rule, the count in a verdict and the rows listed
+by Gate.bad_rows all come from it.
 """
 import itertools
 
@@ -36,8 +42,9 @@ MAX_RATE = 0.02      # a rule must hold in >= 98% of rows of every history batch
 MAX_PARTS = 12       # a sum target is searched over at most this many candidate part columns (2^12 subsets)
 SUM_TOL = 0.011      # a sum holds on a row if it is within 1 cent (plus float rounding on large values)
 KINDS = ("sum", "reference", "domain", "order", "zero_when", "not_null", "batch_day", "unique",
-         "no_duplicate_rows", "determines")
-EXPERIMENTAL = ("product", "non_negative")         # rule kinds learned only when asked for
+         "no_duplicate_rows", "determines", "constant")
+EXPERIMENTAL = ("product", "non_negative", "not_after_day")      # rule kinds learned only when asked for
+NEEDS_DAY = ("batch_day", "not_after_day")         # not checked when the batch comes without its day
 
 # product and non_negative
 MODE_MAX = 0.97      # a factor whose most frequent value covers more of its rows takes part in no product
@@ -104,61 +111,92 @@ def _in_ref(s, keys):
     return ok
 
 
-# ---- violation rate of one rule on one batch: share of the rows it applies to that break it ----
+# ---- the rows of a batch one rule applies to, and those that break it ----
+def broken_rows(idn, df, day=None, refs=None):
+    """-> (on, bad), one True or False for each row of df: the rows the rule applies to, and the rows that break it."""
+    on = _applies(idn, df)
+    bad = np.zeros(len(df), dtype=bool)
+    if on.any():
+        bad[on] = _breaks(idn, df, on, day, refs)
+    return on, bad
+
+
 def rate(idn, df, day=None, refs=None):
+    """The share of the rows the rule applies to that break it."""
+    return _share(*broken_rows(idn, df, day, refs))
+
+
+def _share(on, bad):
+    return int(bad.sum()) / int(on.sum()) if on.any() else 0.0
+
+
+def _bool(s):
+    """A True/False column as a numpy array, empty as False (also for pandas' nullable types)."""
+    return s.to_numpy(dtype=bool, na_value=False)
+
+
+def _applies(idn, df):
     t, a = idn["type"], idn.get("a")
+    if t in ("not_null", "batch_day", "no_duplicate_rows"):
+        return np.ones(len(df), dtype=bool)
+    if t == "zero_when":
+        on = _bool(df[a] == idn["v"])
+        return on if on.sum() >= 30 else np.zeros(len(df), dtype=bool)
+    if t == "determines":                                 # values of a not seen in history are left to other rules
+        return _bool(_looked_up(idn, df).notna() & df[idn["b"]].notna())
+    on = _bool(df[a].notna())
+    if t == "order":
+        on = on & _bool(df[idn["b"]].notna())
+    if t == "product":
+        on = on & _bool(df[idn["parts"][0]].notna()) & _bool(df[idn["parts"][1]].notna())
+    for c, v in (idn.get("when") or {}).items():
+        on = on & _bool(df[c] == v)
+    return on
+
+
+def _breaks(idn, df, on, day, refs):
+    """For the rows a rule applies to (at least one): which of them break it."""
+    t, a = idn["type"], idn.get("a")
+    if t == "no_duplicate_rows":
+        return _bool(df.duplicated())                     # the later copies
+    s = df[a][on]
     if t == "sum":
         parts = df[idn["parts"]].fillna(0).sum(axis=1)
-        m = df[a].notna()
-        for c, v in idn.get("when", {}).items():
-            m &= df[c] == v
-        if not m.any():
-            return 0.0
-        tgt = df.loc[m, a]
-        return float(((tgt - parts[m]).abs() > SUM_TOL + 1e-9 * tgt.abs()).mean())
+        return _bool((s - parts[on]).abs() > SUM_TOL + 1e-9 * s.abs())
     if t == "reference":
-        s = df[a].dropna()
-        return float((~_in_ref(s, refs[idn["ref"]])).mean()) if len(s) else 0.0
+        return ~_bool(_in_ref(s, refs[idn["ref"]]))
     if t == "domain":
-        s = df[a].dropna()
-        return float((~s.isin(idn["values"])).mean()) if len(s) else 0.0
+        return ~_bool(s.isin(idn["values"]))
     if t == "order":
-        m = df[a].notna() & df[idn["b"]].notna()
-        return float((df.loc[m, a] > df.loc[m, idn["b"]]).mean()) if m.any() else 0.0
+        return _bool(s > df[idn["b"]][on])
     if t == "zero_when":
-        m = df[a] == idn["v"]
-        return float((df.loc[m, idn["b"]].fillna(0).abs() > 0.0001).mean()) if m.sum() >= 30 else 0.0
+        return _bool(df[idn["b"]][on].fillna(0).abs() > 0.0001)
     if t == "not_null":
-        return float(df[a].isna().mean())
+        return _bool(s.isna())
     if t == "batch_day":
-        return float((df[a].dt.normalize() != pd.Timestamp(day)).mean())
+        return _bool(s.dt.normalize() != pd.Timestamp(day))
+    if t == "not_after_day":
+        return _bool(s.dt.normalize() > pd.Timestamp(day))
     if t == "unique":
-        s = df[a].dropna()
-        return float(s.duplicated().mean()) if len(s) else 0.0
-    if t == "no_duplicate_rows":
-        return float(df.duplicated().mean()) if len(df) else 0.0
+        return _bool(s.duplicated())                      # the later copies
     if t == "determines":
-        if "_map" not in idn:
-            idn["_map"] = {x: y for x, y in idn["pairs"]}
-        exp = df[a].map(idn["_map"])
-        m = exp.notna() & df[idn["b"]].notna()            # values of a not seen in history are left to other rules
-        return float((df.loc[m, idn["b"]].astype(object) != exp[m]).mean()) if m.any() else 0.0
+        return _bool(df[idn["b"]][on].astype(object) != _looked_up(idn, df)[on])
+    if t == "constant":
+        return np.abs(_num(s) - idn["v"]) > 1e-9 * max(1.0, abs(idn["v"]))
     if t == "product":
-        m = df[a].notna() & df[idn["parts"][0]].notna() & df[idn["parts"][1]].notna()
-        for c, v in idn.get("when", {}).items():
-            m &= df[c] == v
-        if not m.any():
-            return 0.0
         with np.errstate(invalid="ignore", over="ignore"):             # infinite values are noted elsewhere
-            tgt = _num(df.loc[m, a])
-            xy = _num(df.loc[m, idn["parts"][0]]) * _num(df.loc[m, idn["parts"][1]])
-            return float((~_holds(tgt, idn["k"] * xy)).mean())
+            xy = _num(df[idn["parts"][0]][on]) * _num(df[idn["parts"][1]][on])
+            return ~_holds(_num(s), idn["k"] * xy)
     if t == "non_negative":
-        m = df[a].notna()
-        for c, v in idn.get("when", {}).items():
-            m &= df[c] == v
-        return float((_num(df.loc[m, a]) < 0).mean()) if m.any() else 0.0
+        return _num(s) < 0
     raise ValueError(t)
+
+
+def _looked_up(idn, df):
+    """For a `determines` rule: the value history gives for each row's key, empty for a key it did not have."""
+    if "_map" not in idn:
+        idn["_map"] = {x: y for x, y in idn["pairs"]}
+    return df[idn["a"]].map(idn["_map"])
 
 
 def _num(s):
@@ -251,8 +289,8 @@ def sum_identities(pool, num, code, need=0.98, min_support=0.02):
     return out
 
 
-def candidates(hist, refs, skip=(), overrides=None):
-    """Candidate rules from the pooled history (a sample of rows)."""
+def candidates(hist, refs, skip=(), overrides=None, need=1 - MAX_RATE):
+    """Candidate rules from the pooled history (a sample of rows). need: the share of rows a sum must hold on."""
     pool = pd.concat([df.sample(min(len(df), 3000), random_state=0) for _, df in hist], ignore_index=True)
     last = hist[-1][1]
     k = kinds(pool, overrides)
@@ -264,7 +302,7 @@ def candidates(hist, refs, skip=(), overrides=None):
     keycols = code + [c for c, v in k.items() if v == "other" and _is_key(pool[c])]
     out = []
     if "sum" not in skip:
-        out += sum_identities(pool, num, code)
+        out += sum_identities(pool, num, code, need)
     if "reference" not in skip:
         for c in keycols:
             for rn, keys in refs.items():
@@ -325,6 +363,23 @@ def candidates(hist, refs, skip=(), overrides=None):
                 cnt = sub.groupby([a, b], observed=True).size()
                 if cnt.groupby(level=0).max().sum() / len(sub) >= 0.99:
                     out.append(dict(type="determines", a=a, b=b))
+    if "constant" not in skip:
+        out += constants(hist, [c for c, v in k.items() if v == "numeric"])
+    return out
+
+
+def constants(hist, nums):
+    """Amount columns that held one value in all rows of all past batches, empty cells left out."""
+    out = []
+    for c in nums:
+        seen = set()
+        for _, df in hist:
+            v = _num(df[c])
+            seen.update(np.unique(v[~np.isnan(v)])[:2].tolist())
+            if len(seen) > 1:
+                break
+        if len(seen) == 1 and np.isfinite(min(seen)):
+            out.append(dict(type="constant", a=c, v=min(seen)))
     return out
 
 
@@ -524,26 +579,39 @@ def _lookup(hist, a, b):
     return [[_plain(x), _plain(y)] for x, y in zip(top[a], top[b])]
 
 
-def mine(hist, refs, skip=(), overrides=None, add=()):
+def mine(hist, refs, skip=(), overrides=None, add=(), min_hold=None):
     """hist: list of (day, DataFrame). Returns the rules that held in every history batch, each with its worst
     history violation rate (the frozen tolerance). skip: rule kinds to leave out. overrides: {column: kind}.
-    add: experimental rule kinds to learn as well (EXPERIMENTAL); their rules come after all the others."""
-    kept = []
-    cands = candidates(hist, refs, skip, overrides)
+    add: experimental rule kinds to learn as well (EXPERIMENTAL); their rules come after all the others.
+    min_hold: the share of rows a rule must have held on in every batch (None: 1 - MAX_RATE)."""
+    # rounded: 1 - 0.8 is a hair under 0.2, and a rule that held on exactly 80% must be kept
+    need, most = (1 - MAX_RATE, MAX_RATE) if min_hold is None else (min_hold, round(1 - min_hold, 12))
+    cands = candidates(hist, refs, skip, overrides, need)
     if add:
         pool = pd.concat([df.sample(min(len(df), 3000), random_state=0) for _, df in hist], ignore_index=True)
         k = kinds(pool, overrides)
         if "product" in add:
-            cands += products(pool, k)
+            cands += products(pool, k, need)
         if "non_negative" in add:
             cands += non_negatives(hist, pool, k)
+    kept = _held(cands, hist, refs, most)
+    if "not_after_day" in add:                            # last: only for time columns with no batch_day rule kept
+        same_day = {r["a"] for r in kept if r["type"] == "batch_day"}
+        kept += _held([dict(type="not_after_day", a=c) for c, v in k.items() if v == "time" and c not in same_day],
+                      hist, refs, most)
+    return kept
+
+
+def _held(cands, hist, refs, most):
+    """The candidates broken on at most this share of rows in every history batch, each with its worst rate."""
+    kept = []
     for idn in cands:
         if idn["type"] == "domain":
             idn["values"] = sorted(set(pd.concat([df[idn["a"]].dropna() for _, df in hist]).unique().tolist()))
         if idn["type"] == "determines":
             idn["pairs"] = _lookup(hist, idn["a"], idn["b"])
         rates = [rate(idn, df, day, refs) for day, df in hist]
-        if max(rates) <= MAX_RATE:
+        if max(rates) <= most:
             idn["hist_max"] = max(rates)
             kept.append(idn)
     return kept
@@ -559,13 +627,19 @@ def level(r, h):
 
 
 def check(ids, df, day, refs):
-    """-> list of (rule, rate, level) for rules broken in this batch. level 'clear' or 'slight'."""
+    """-> list of (rule, rate, level, broken rows) for the rules broken in this batch. level: 'clear', 'slight',
+    'small' (above its history, under the limit of a slight break) or 'note' (a rule that is a note by its kind)."""
     out = []
     for idn in ids:
-        r = rate(idn, df, day, refs)
+        on, bad = broken_rows(idn, df, day, refs)
+        r = _share(on, bad)
         lv = level(r, idn["hist_max"])
+        if is_note(idn):
+            lv = lv and "note"
+        elif lv is None and r > idn["hist_max"]:
+            lv = "small"
         if lv:
-            out.append((idn, r, "note" if is_note(idn) else lv))
+            out.append((idn, r, lv, bad))
     return out
 
 
@@ -602,6 +676,10 @@ def describe(idn):
         return "no fully duplicated rows"
     if t == "determines":
         return "each %s has one %s (%d known)" % (idn["a"], idn["b"], len(idn["pairs"]))
+    if t == "constant":
+        return "%s is always %.12g" % (idn["a"], idn["v"])
+    if t == "not_after_day":
+        return "date(%s) <= batch day" % idn["a"]
     return "date(%s) = batch day" % idn["a"]
 
 
