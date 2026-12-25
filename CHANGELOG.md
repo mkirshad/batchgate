@@ -32,6 +32,8 @@ More friendly
 - A note when the rules are more than 90 days old. The rules file records when it was fitted and on which days, and
   `batchgate info` shows it.
 - One plain warning from `fit` when past batches hold infinite values, instead of numpy's own.
+- `--report` is refused with exit code 2 when its path is the batch, the rules file, a `--ref` file or the
+  `--previous` file. Until now `--report rules.json` wrote the report over the rules.
 
 More mature
 - A batch with more rows than any past batch gets a note, and growth is not judged as drift by the row count or by the
@@ -48,14 +50,15 @@ Richer (all experimental, off unless asked for, with no result on unseen data ye
   nothing.
 - `Gate.fit(..., min_hold=0.8)` and `batchgate fit --min-hold 0.8`. It lowers the limit a rule must meet in every past
   batch from 98% to the share given. It widens sums, products, date orders, date = batch day, no duplicated rows,
-  never negative, and reference rules that held on 95% to 98%. Number orders, zero-when, never-empty and determines
+  no date after the batch day, no repeated values, never negative, and reference rules that held on 95% to 98%. Number orders, zero-when, never-empty and determines
   rules are proposed only at about 99% of history as a whole, and that stays. A sum or product is searched on a sample
   of history, so one right at the limit may or may not be found.
 - `not_after_day` (`add=["not_after_day"]`): no date after the batch's own day, for feeds with late rows.
 
 Measured (on data seen before, so not a clean test): on 3,264 batches of four public data sets a new 0.6.0 fit gives the
-verdict 0.5.0 gave on 3,253. The same clean batches are blocked; eleven faulty batches with a drift z between 6 and 8
-are no longer blocked. The README has the numbers.
+verdict 0.5.0 gave on 3,253. The same clean batches are blocked; eleven faulty batches are no longer blocked, ten of
+them with a drift z between 6 and 8. In a batch with more rows than usual the drift log sees new values only when
+their count grew faster than the rows. The README has the numbers.
 
 Known limits
 - A rules file from before 0.6.0 still stops with an error on a nullable `Float64` column holding infinite values, as

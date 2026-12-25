@@ -488,7 +488,7 @@ def _audit(a):
     if unchecked:
         print("%s not checked: the batches came without a day" % ("1 rule was" if unchecked == 1 else "%d rules were" % unchecked))
     if listed:
-        never = len(r["rules"]) - len(listed) - unchecked
+        never = sum(x["batches"] > 0 and x["worst"] <= x["hist_max"] for x in r["rules"])
         print("1 rule was never over its history" if never == 1 else "%d rules were never over their history" % never)
         print("to remove a rule: batchgate drop %s NUMBER" % a.rules)
     else:

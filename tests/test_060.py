@@ -342,6 +342,11 @@ def test_cli_report_may_not_be_the_rules_file_or_the_batch(files, tmp_path, caps
     assert run(["check", files["bad"]] + common + ["--report", str(tmp_path / "x" / ".." / "rules.json")]) == 2
     capsys.readouterr()
     assert rules.read_bytes() == before
+    as_json = tmp_path / "batch.json"                             # a report path can be the batch only when that is JSON
+    files["frames"]["bad"].to_json(as_json, orient="records", date_format="iso")
+    kept = as_json.read_bytes()
+    code = run(["check", str(as_json)] + common + ["--report", str(as_json)])
+    assert code == 2 and "--report" in capsys.readouterr().err and as_json.read_bytes() == kept
 
 
 def test_cli_bad_rows_must_end_in_csv_and_is_refused_before_the_batch_is_read(files, tmp_path, capsys):
@@ -659,6 +664,26 @@ def test_growth_does_not_turn_a_slight_break_into_a_block(gate):
     v = gate.check(d, DAY, REFS)
     assert one(v, SUM).level == "slight"
     assert v.block == (v.drift_z > gate.drift_warn) and v.drift_metric != "rows"
+
+
+def test_the_row_count_is_judged_below_the_mean_of_history_and_not_above_it(gate):
+    mean = gate.drift.mu["rows"]
+    assert gate.drift.rows_min < 1950 < mean < 2050
+    assert gate.drift.zscores(batch(DAY, n=1950, seed=632))["rows"] == pytest.approx((mean - 1950) / gate.drift.sd["rows"])
+    assert gate.drift.zscores(batch(DAY, n=2050, seed=633))["rows"] == 0
+    lacking = pd.concat([batch(DAY, seed=634 + i) for i in range(2)], ignore_index=True).drop(columns=["shipping"])
+    z = gate.drift.zscores(lacking)                               # a larger batch that lacks a column: no crash
+    assert z["rows"] == 0 and z["net.distinct"] < 3
+
+
+def test_a_count_above_its_mean_in_a_larger_batch_is_judged_per_usual_row():
+    g = Gate.fit([(d, sold(d, i, n=int(np.random.default_rng(i + 900).integers(280, 321))))
+                  for i, d in enumerate(pd.date_range("2024-01-01", periods=30))])
+    wide = sold(DAY, 712, 330)
+    wide["product"] = ["Q%04d" % i for i in np.random.default_rng(6).integers(0, 5000, len(wide))]
+    mu, sd = g.drift.mu, g.drift.sd
+    want = (wide["product"].nunique() * mu["rows"] / 330 - mu["product.distinct"]) / sd["product.distinct"]
+    assert sd["product.distinct"] > 1 and g.drift.zscores(wide)["product.distinct"] == pytest.approx(want)
 
 
 def test_far_fewer_rows_than_history_is_still_drift(gate):
@@ -1085,6 +1110,32 @@ def test_audit_counts_a_rule_that_is_a_note_by_its_kind_as_noted_never_as_broken
         later.append((d, df))
     row = [r for r in g.audit(later)["rules"] if r["rule"] == "amount never negative when kind=sale"][0]
     assert (row["broken"], row["clear"], row["noted"]) == (0, 0, 4) and 0.03 < row["worst"] < 0.07
+
+
+def test_cli_audit_does_not_call_a_rule_never_over_its_history_when_it_was(tmp_path, capsys):
+    """A never-negative rule inside a group says nothing under the slight limit, so `audit` does not list it; it must
+    not be counted among the rules that were never over their history either."""
+    g = Gate.fit(sales_hist(), add=["non_negative"], drift_block=None)
+    g.save(tmp_path / "r.json")
+    later = []
+    for i, d in enumerate(pd.date_range("2024-02-01", periods=5)):
+        df = sales(d, seed=360 + i)
+        sale = df.index[df["kind"] == "sale"]
+        df.loc[sale[:1], "amount"] = -df.loc[sale[:1], "amount"]              # one sale with a flipped sign
+        if i == 0:
+            df = pd.concat([df, df.iloc[:200]], ignore_index=True)            # and 200 rows sent twice: a rule to list
+        df.to_csv(tmp_path / ("d%d.csv" % i), index=False)
+        later.append((d, df))
+    a = g.audit(later)
+    row = [r for r in a["rules"] if r["rule"] == "amount never negative when kind=sale"][0]
+    assert (row["broken"], row["noted"]) == (0, 0) and 0 < row["worst"] < 0.002
+    plain = g.audit([df for _, df in later])                     # as the command reads separate files: without a day
+    still = sum(r["batches"] > 0 and r["worst"] <= r["hist_max"] for r in plain["rules"])
+    assert still == len(g.rules) - 4                              # two listed, one not checked, and this one
+    assert run(["audit", str(tmp_path / "r.json")] + [str(tmp_path / ("d%d.csv" % i)) for i in range(5)]) == 0
+    out = capsys.readouterr().out
+    said = re.search(r"(\d+) rules? w(?:as|ere) never over (?:its|their) history", out)
+    assert said and int(said.group(1)) == still, out
 
 
 def test_audit_without_days_leaves_the_day_rules_unchecked(gate):
