@@ -28,6 +28,7 @@ from batchgate import gate as G
 from batchgate import rules as R
 from batchgate.cli import main, markdown
 from test_gate import DAY, REFS, STORES, batch
+from test_rules_050 import hist as sales_hist, sales
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPAT = Path(__file__).resolve().parent / "data" / "compat"
@@ -216,7 +217,7 @@ def test_bad_rows_can_be_capped(gate):
     assert len(gate.bad_rows(d, DAY, REFS, max_rows=None)) == 2000
     assert gate.bad_rows(d, DAY, REFS, max_rows=10)["batchgate_row"].tolist() == list(range(1, 11))
     assert len(gate.bad_rows(d, DAY, REFS)) == 2000               # the default cap is far above this
-    for wrong in (-5, 2.5, "10"):
+    for wrong in (-5, 2.5, "10", True):
         with pytest.raises(ValueError, match="max_rows"):
             gate.bad_rows(d, DAY, REFS, max_rows=wrong)
     assert len(gate.bad_rows(d, DAY, REFS, max_rows=0)) == 0
@@ -300,6 +301,49 @@ def test_cli_bad_rows_that_cannot_be_written_is_refused_before_any_verdict(files
     capsys.readouterr()
 
 
+def test_cli_bad_rows_may_not_be_another_file_of_the_run(files, tmp_path, capsys):
+    (tmp_path / "sub").mkdir()
+    batch_file = tmp_path / "batch.csv"
+    files["frames"]["bad"].to_csv(batch_file, index=False)
+    stores = tmp_path / "stores.csv"
+    pd.DataFrame({"id": STORES}).to_csv(stores, index=False)
+    prev = tmp_path / "prev.csv"
+    files["frames"]["good"].to_csv(prev, index=False)
+    common = ["-r", files["rules"], "--ref", "stores=%s:id" % stores, "--day", "2024-02-01", "--previous", str(prev)]
+    kept = {f: f.read_bytes() for f in (batch_file, stores, prev)}
+    for target in (tmp_path / "sub" / ".." / "batch.csv", stores, prev):       # the batch by another spelling, a ref, the previous
+        assert run(["check", str(batch_file)] + common + ["--bad-rows", str(target)]) == 2, target
+        io = capsys.readouterr()
+        assert "--bad-rows" in io.err and "BLOCK" not in io.out, io
+    assert all(f.read_bytes() == b for f, b in kept.items())
+    assert run(["check", str(batch_file)] + common + ["--bad-rows", str(tmp_path / "rows.csv")]) == 1      # and the run is sound
+
+
+def test_cli_bad_rows_that_fail_while_writing_do_not_change_the_verdict(files, tmp_path, capsys):
+    folder = tmp_path / "taken.csv"
+    folder.mkdir()                                                # a folder of that name: it cannot be written as a file
+    report = tmp_path / "out.json"
+    for name, code, verdict in (("bad", 1, "block"), ("good", 0, "pass")):
+        assert run(["check", files[name]] + files["common"] + ["--bad-rows", str(folder), "--report", str(report)]) == code
+        io = capsys.readouterr()
+        assert io.out.startswith(verdict.upper()) and "bad rows could not be written" in io.err, io
+        assert json.loads(report.read_text(encoding="utf-8"))["verdict"] == verdict
+
+
+def test_cli_report_may_not_be_the_rules_file_or_the_batch(files, tmp_path, capsys):
+    """Until 0.6.0 `--report rules.json` wrote the report over the rules."""
+    rules = tmp_path / "rules.json"
+    rules.write_bytes(Path(files["rules"]).read_bytes())
+    before = rules.read_bytes()
+    common = ["-r", str(rules), "--ref", files["ref"], "--day", "2024-02-01"]
+    assert run(["check", files["bad"]] + common + ["--report", str(rules)]) == 2
+    io = capsys.readouterr()
+    assert "--report" in io.err and "BLOCK" not in io.out and rules.read_bytes() == before
+    assert run(["check", files["bad"]] + common + ["--report", str(tmp_path / "x" / ".." / "rules.json")]) == 2
+    capsys.readouterr()
+    assert rules.read_bytes() == before
+
+
 def test_cli_bad_rows_must_end_in_csv_and_is_refused_before_the_batch_is_read(files, tmp_path, capsys):
     assert run(["check", str(tmp_path / "not-there.csv")] + files["common"] + ["--bad-rows", str(tmp_path / "rows.txt")]) == 2
     err = capsys.readouterr().err
@@ -355,8 +399,15 @@ def test_a_rules_file_from_before_0_6_has_no_age(monkeypatch):
     assert not age_notes(g.check(cs["good"], "2040-01-01", COMPAT_REFS)) and not age_notes(g.check(cs["good"], None, COMPAT_REFS))
 
 
-@pytest.mark.parametrize("fitted", [{"batches": 5}, {"on": "garbage", "batches": 30}, {"on": None},
-                                    {"on": "2024-01-30", "last_day": "garbage"}, "2024-01-30", []])
+SOUND = {"on": "2024-01-30", "batches": 30, "first_day": "2024-01-01", "last_day": "2024-01-30"}
+
+
+@pytest.mark.parametrize("fitted", [
+    {"batches": 5}, {"on": "garbage", "batches": 30}, {"on": None}, {"on": "2024-01-30", "last_day": "garbage"},
+    "2024-01-30", [], dict(SOUND, last_day="garbage"), dict(SOUND, first_day="garbage"), dict(SOUND, batches="many"),
+    dict(SOUND, batches=True), dict(SOUND, batches=-3), dict(SOUND, batches=2.5), dict(SOUND, on="20240130"),
+    dict(SOUND, last_day="2024-W02-5"), dict(SOUND, on="2024-01-30T10:00:00"), dict(SOUND, first_day=None),
+    {"on": "2024-01-30", "batches": 30, "last_day": "2024-01-30"}])
 def test_a_fitted_block_that_cannot_be_read_gives_no_age_note_and_no_crash(gate, fitted, tmp_path, capsys):
     d = gate.to_dict()
     d["fitted"] = fitted
@@ -364,8 +415,21 @@ def test_a_fitted_block_that_cannot_be_read_gives_no_age_note_and_no_crash(gate,
     g = Gate.load(tmp_path / "r.json")
     v = g.check(batch(DAY, seed=553), DAY, REFS)
     assert not v.block and not age_notes(v), str(v)
+    assert not age_notes(g.check(batch("2025-06-01", seed=554), "2025-06-01", REFS))     # a year on: still no note
     assert run(["info", str(tmp_path / "r.json")]) == 0
-    assert "Traceback" not in capsys.readouterr().out
+    io = capsys.readouterr()
+    assert "fitted: unreadable" in io.out and "Traceback" not in io.err and "may be a bug" not in io.err
+
+
+def test_a_sound_fitted_block_is_read(gate, tmp_path, capsys):
+    d = gate.to_dict()
+    for fitted, line in ((SOUND, "fitted: 2024-01-30 on 30 batches, 2024-01-01 to 2024-01-30"),
+                         ({"on": "2024-01-30", "batches": 1, "first_day": None, "last_day": None}, "fitted: 2024-01-30 on 1 batch")):
+        d["fitted"] = fitted
+        (tmp_path / "r.json").write_text(json.dumps(d), encoding="utf-8")
+        assert Gate.load(tmp_path / "r.json").fitted == fitted
+        assert run(["info", str(tmp_path / "r.json")]) == 0
+        assert line in capsys.readouterr().out.splitlines()
 
 
 def test_info_says_when_the_rules_were_fitted(files, capsys):
@@ -415,6 +479,15 @@ def test_a_constant_read_with_less_precision_is_the_same_value_and_a_small_chang
     assert not v.block and not [b for b in v.breaks if "rate" in b.rule], str(v)
     v = g.check(rated(DAY, 574, 0.175 * (1 + 1e-5)), DAY, REFS)   # one part in 100,000 is another value
     assert v.block and one(v, "rate is always 0.175").rows == 2000
+    large = rated_gate(15000.5)
+    assert large.check(rated(DAY, 577, 15000.51), DAY, REFS).block           # a cent on fifteen thousand is another value
+    as32 = rated(DAY, 578, 15000.5)
+    as32["rate"] = as32["rate"].astype("float32")
+    assert not large.check(as32, DAY, REFS).block
+    zero = rated_gate(0.0, kinds={"rate": "numeric"})             # a column of 0.0 is read as a code unless told
+    assert texts(zero, "constant") == ["rate is always 0.0"]
+    assert not zero.check(rated(DAY, 579, 0.0), DAY, REFS).breaks
+    assert zero.check(rated(DAY, 580, 0.01), DAY, REFS).block
     tiny = rated_gate(1.5e-12)
     assert not tiny.check(rated(DAY, 575, 1.5e-12), DAY, REFS).block
     assert tiny.check(rated(DAY, 576, 3e-12), DAY, REFS).block    # a very small constant is still told from its double
@@ -510,15 +583,28 @@ def test_more_rows_bring_more_different_values_and_that_is_not_drift_either(gate
     big = pd.concat([batch(DAY, seed=600 + i) for i in range(3)], ignore_index=True)
     z = gate.drift.zscores(big)
     counts = [m for m in z.index if m.endswith(".distinct")]
-    assert len(counts) == 8 and (z[counts] == 0).all() and z["rows"] == 0
-    inside = batch(DAY, n=2050, seed=631)                         # more than the mean, not more than history saw
-    assert gate.drift.mu["rows"] < 2050 <= gate.drift.rows_max
-    z = gate.drift.zscores(inside)
-    assert z["rows"] == 0 and z[counts].max() > 0                 # the counts are judged as always
+    assert len(counts) == 8 and z[counts].max() < 3 and z["rows"] == 0
     rounded = batch(DAY, seed=630)
     rounded["net"] = rounded["net"].round(-1)                     # far fewer different amounts in the usual rows
     z = gate.drift.zscores(rounded)
     assert z["net.distinct"] > 8 and z.idxmax() == "net.distinct"
+    big["net"] = big["net"].round(-1)                             # and in three times the rows: a fall is a fall
+    assert gate.drift.zscores(big)["net.distinct"] > 8
+
+
+def test_a_batch_the_size_of_a_past_peak_day_is_not_drift():
+    """Found in the second review: with one day of 6,000 rows in history, a clean batch of 5,000 was blocked on the
+    count of different amounts and one of 6,001 passed. A count above its mean is judged as if the batch had the
+    usual rows."""
+    h = varied()
+    h[20] = (h[20][0], pd.concat([batch(h[20][0], seed=590 + i) for i in range(3)], ignore_index=True))
+    g = Gate.fit(h, refs=REFS)
+    assert g.drift.rows_max == 6000
+    for n in (2300, 3000, 4000, 5000, 5900, 6001, 9000):
+        v = g.check(batch(DAY, n=n, seed=592), DAY, REFS)
+        assert not v.block and v.drift_z < g.drift_warn, (n, str(v))
+    v = g.check(batch(DAY, n=700, seed=593), DAY, REFS)
+    assert v.drift_z > g.drift_warn                               # far fewer rows than usual still shows
 
 
 def sold(day, seed, n=300):
@@ -541,6 +627,10 @@ def test_growth_does_not_block_through_a_code_column_seen_in_part():
             assert not v.block and v.drift_z < g.drift_warn, (n, str(v))
             assert [b for b in notes(v, "batch") if "more rows" in b.rule]
     assert g.check(sold(DAY, 710, 150), DAY).block               # half the rows is still seen
+    wide = sold(DAY, 711, 330)                                    # a few more rows, and products never seen before
+    wide["product"] = ["Q%04d" % i for i in np.random.default_rng(5).integers(0, 5000, len(wide))]
+    v = g.check(wide, DAY)
+    assert v.drift_metric == "product.distinct" and v.drift_z > g.drift_block, str(v)
 
 
 def test_more_rows_than_history_is_noted_and_is_not_drift(gate):
@@ -550,6 +640,8 @@ def test_more_rows_than_history_is_noted_and_is_not_drift(gate):
     assert not v.block and v.reasons == [], str(v)
     assert len(said) == 1 and "6,000" in said[0].rule and "%s" % format(gate.to_dict()["drift"]["rows_max"], ",") in said[0].rule
     assert v.drift_metric != "rows" and v.drift_z < gate.drift_block
+    row = [ln for ln in markdown(v.to_dict()).splitlines() if "more rows than any past batch" in ln]
+    assert len(row) == 1 and "%" not in row[0], row               # a note about the batch has no rate to print
     inside = gate.check(batch(DAY, n=2050, seed=604), DAY, REFS)  # within what history saw: nothing to say
     assert not [b for b in notes(inside, "batch") if "rows" in b.rule]
 
@@ -586,6 +678,11 @@ def test_a_feed_with_the_same_row_count_every_day_still_sees_rows_go_missing():
     assert g.drift.zscores(batch(DAY, n=1000, seed=622))["rows"] == pytest.approx(50.0)
     assert g.check(batch(DAY, n=1000, seed=622), DAY, REFS).block
     assert g.check(batch(DAY, seed=623).iloc[:60], DAY, REFS).block
+    d = g.to_dict()["drift"]
+    for amount in ("net", "total"):                               # a count that moved a little: the same floor
+        assert d["sd"][amount + ".distinct"] == pytest.approx(0.01 * d["mu"][amount + ".distinct"])
+    for n in (1940, 1900):                                        # 3% and 5% short: not a block on its own
+        assert not g.check(batch(DAY, n=n, seed=627), DAY, REFS).block, n
     only_codes = [(d, df.drop(columns=["net", "tax", "shipping", "total"])) for d, df in
                   [(d, batch(d, seed=i)) for i, d in enumerate(pd.date_range("2024-01-01", periods=30))]]
     v = Gate.fit(only_codes, refs=REFS).check(batch(DAY, n=1000, seed=622).drop(columns=["net", "tax", "shipping", "total"]),
@@ -976,6 +1073,20 @@ def test_audit_counts_a_missing_column_as_broken_and_a_few_rows_as_not(gate):
     assert (row["broken"], row["clear"], row["noted"]) == (0, 0, 1) and row["worst"] == pytest.approx(3 / 2000)
 
 
+def test_audit_counts_a_rule_that_is_a_note_by_its_kind_as_noted_never_as_broken():
+    g = Gate.fit(sales_hist(), add=["non_negative"], drift_block=None)
+    later = []
+    for i, d in enumerate(pd.date_range("2024-02-01", periods=6)):
+        df = sales(d, seed=350 + i)
+        if i < 4:                                                 # a twentieth of the sales with a flipped sign
+            sale = df.index[df["kind"] == "sale"]
+            hit = sale[:len(sale) // 20]
+            df.loc[hit, "amount"] = -df.loc[hit, "amount"]
+        later.append((d, df))
+    row = [r for r in g.audit(later)["rules"] if r["rule"] == "amount never negative when kind=sale"][0]
+    assert (row["broken"], row["clear"], row["noted"]) == (0, 0, 4) and 0.03 < row["worst"] < 0.07
+
+
 def test_audit_without_days_leaves_the_day_rules_unchecked(gate):
     a = gate.audit([df for _, df in newer(share=0.4)], refs=REFS)
     day_rule = [r for r in a["rules"] if r["rule"] == "date(invoice_time) = batch day"][0]
@@ -997,7 +1108,7 @@ def test_cli_audit_lists_the_rules_that_broke_and_how_to_drop_them(files, tmp_pa
     line = [ln for ln in out.splitlines() if "tax = 0 when exempt = 1" in ln]
     assert len(line) == 1 and re.match(r"\s*%d\s" % number, line[0]) and "broken in 10 of 10 batches" in line[0], out
     assert "channel in its 3 known values" not in out             # a rule that never broke is not listed
-    assert "batchgate drop" in out and ("%d rules never broke" % (len(g.rules) - 1)) in out
+    assert "batchgate drop" in out and ("%d rules were never over their history" % (len(g.rules) - 1)) in out
     assert json.loads(Path(files["rules"]).read_text(encoding="utf-8")) == g.to_dict()       # the file is not touched
 
 
@@ -1014,7 +1125,12 @@ def test_cli_audit_lists_a_rule_that_was_only_ever_a_little_over_its_history(fil
     assert len(line) == 1 and re.match(r"\s*%d\s" % (texts(g).index(SUM) + 1), line[0]), out
     assert "a little over its history in 7 of 10 batches" in line[0] and "worst 0.10% of rows" in line[0], out
     assert "broken" not in line[0] and "no rule broke" not in out
-    assert ("%d rules never broke" % (len(g.rules) - 1)) in out and "batchgate drop" in out
+    assert ("%d rules were never over their history" % (len(g.rules) - 1)) in out and "batchgate drop" in out
+    parts[8].loc[:299, "tax"] = 0.0                               # and on one more day it is clearly broken
+    pd.concat(parts).to_csv(tmp_path / "later.csv", index=False)
+    assert run(["audit", files["rules"], str(tmp_path / "later.csv"), "--split-by", "invoice_time", "--ref", files["ref"]]) == 0
+    line = [ln for ln in capsys.readouterr().out.splitlines() if SUM in ln]
+    assert len(line) == 1 and "broken in 1 of 10 batches (clear in 1), a little over in 7 more, worst " in line[0], line
 
 
 def test_cli_audit_of_clean_batches_and_of_a_missing_file(files, tmp_path, capsys):
@@ -1224,3 +1340,5 @@ def test_version_and_words_of_0_6_0():
     hold = [ln for ln in readme.splitlines() if "--min-hold" in ln or "min_hold" in ln]
     assert not any("every kind" in ln for ln in hold)             # it widens some kinds of rule, and the README says which
     assert "Growth in rows alone no longer blocks" not in readme and "no longer blocks clean batches" not in entry
+    assert "judged as before" not in readme and "judged as before" not in entry       # fewer rows still count; the limits moved
+    assert any("--bad-rows" in ln and "exit" in ln.lower() and "2" in ln for ln in readme.splitlines())
