@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.6.0
+
+A rules file written by an earlier version keeps the verdicts it gave; only notes may be added. A new fit writes
+format 5, which 0.5.0 refuses with "written by a newer batchgate".
+
+**These can change a verdict**, each of them only after a new fit:
+- The drift log:
+  - it no longer counts how many different amounts a column holds (that number grows with the rows);
+  - more rows than history is not drift, only fewer rows are;
+  - limits are wider when there are under 29 past batches, most of all with 5 to 10;
+  - a metric that had no spread in history gives no z;
+  - infinite values are left out of means and spreads, in history and in the checked batch.
+- The rule `constant`: an amount column that held one value in all of history must keep it (`rate is always 0.175`).
+  Before, a constant such as 0.25 that changed on every row used to pass, and 0.175 was blocked by an accident of
+  rounding. `skip=["constant"]` leaves it out.
+- Row hashes (`resend_hash`) are kept for the last 90 past batches. A batch from further back that is sent again is
+  caught only when it is given as `previous=`. A year of history no longer makes a rules file of several megabytes.
+
+More friendly
+- `batchgate check --bad-rows out.csv` and `Gate.bad_rows(df, day, refs)`: the rows that broke a rule, with their row
+  number and the rules each one broke. The file holds real rows of the batch.
+- A broken rule says how many rows broke it: `Break.rows`, `"rows"` in the JSON report, and
+  `(3 rows, 0.15%; history at most 0.00%)` in the printed verdict.
+- A rule broken on fewer rows than the limit of a slight break is now a note with its count. The five largest are
+  listed and the rest counted. A note never blocks.
+- A note when the rules are more than 90 days old. The rules file records when it was fitted and on which days, and
+  `batchgate info` shows it.
+- One plain warning from `fit` when past batches hold infinite values, instead of numpy's own.
+
+More mature
+- Growth in rows no longer blocks clean batches: a batch with more rows than any past batch gets a note.
+- The rules files of 0.3.1, 0.4.0 and 0.5.0 are tested to give the verdicts those versions gave, and sums learned per
+  group have tests.
+
+Richer (all experimental, off unless asked for, with no result on unseen data yet)
+- `row_count` (`add=["row_count"]`, `--add row_count`): far fewer or far more rows than usual, judged by weekday when
+  history has at least 4 batches of it.
+- `batchgate audit rules.json newer.csv ...` and `Gate.audit(batches, refs)`: which rules break on clean later
+  batches, so a seasonal rule can be dropped before it raises a false alarm. It changes nothing.
+- `Gate.fit(..., min_hold=0.8)` and `batchgate fit --min-hold 0.8`: keep rules that held on at least this share of
+  rows in every past batch (0.98 when not given).
+- `not_after_day` (`add=["not_after_day"]`): no date after the batch's own day, for feeds with late rows.
+
 ## 0.5.0 (2026-12-11)
 
 Added
