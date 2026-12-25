@@ -7,8 +7,8 @@ format 5, which 0.5.0 refuses with "written by a newer batchgate".
 
 **These can change a verdict**, each of them only after a new fit:
 - The drift log:
-  - it no longer counts how many different amounts a column holds (that number grows with the rows);
-  - more rows than history is not drift, only fewer rows are;
+  - more rows than history is not drift: the row count is not judged above the mean of history, and the counts of
+    different values are not judged upward in a batch with more rows than the largest past batch;
   - limits are wider when there are under 29 past batches, most of all with 5 to 10;
   - a metric that had no spread in history gives no z;
   - the row count is judged with a spread of at least 1% of its mean, so a feed with nearly the same number of rows
@@ -33,7 +33,8 @@ More friendly
 - One plain warning from `fit` when past batches hold infinite values, instead of numpy's own.
 
 More mature
-- Growth in rows no longer blocks clean batches: a batch with more rows than any past batch gets a note.
+- A batch with more rows than any past batch gets a note, and its row count and counts of different values are not
+  judged upward. Fewer rows are judged as before. A batch that grows and also shifts its amounts can still drift.
 - The rules files of 0.3.1, 0.4.0 and 0.5.0 are tested to give the verdicts those versions gave, and sums learned per
   group have tests.
 
@@ -42,9 +43,15 @@ Richer (all experimental, off unless asked for, with no result on unseen data ye
   history has at least 4 batches of it.
 - `batchgate audit rules.json newer.csv ...` and `Gate.audit(batches, refs)`: which rules break on clean later
   batches, so a seasonal rule can be dropped before it raises a false alarm. It changes nothing.
-- `Gate.fit(..., min_hold=0.8)` and `batchgate fit --min-hold 0.8`: keep rules that held on at least this share of
-  rows in every past batch (0.98 when not given).
+- `Gate.fit(..., min_hold=0.8)` and `batchgate fit --min-hold 0.8`: lowers the limit a candidate rule must meet in
+  every past batch from 98% to the share given. It widens sums, products and date orders. Number orders, zero-when,
+  never-empty, reference and determines rules are proposed only when they hold on about 99% of history as a whole, and
+  that stays. A sum or product is searched on a sample of history, so one right at the limit may or may not be found.
 - `not_after_day` (`add=["not_after_day"]`): no date after the batch's own day, for feeds with late rows.
+
+Known limits
+- A rules file from before 0.6.0 still stops with an error on a nullable `Float64` column holding infinite values, as
+  it did. A new fit does not.
 
 ## 0.5.0 (2026-12-11)
 
