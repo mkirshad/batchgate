@@ -11,8 +11,11 @@ format 5, which 0.5.0 refuses with "written by a newer batchgate".
   - more rows than history is not drift, only fewer rows are;
   - limits are wider when there are under 29 past batches, most of all with 5 to 10;
   - a metric that had no spread in history gives no z;
+  - the row count is judged with a spread of at least 1% of its mean, so a feed with nearly the same number of rows
+    every day is not blocked for a few rows less, and one with exactly the same number still sees rows go missing;
   - infinite values are left out of means and spreads, in history and in the checked batch.
-- The rule `constant`: an amount column that held one value in all of history must keep it (`rate is always 0.175`).
+- The rule `constant`: an amount column that held one value in all of history, with at least 30 values in every past
+  batch, must keep it (`rate is always 0.175`).
   Before, a constant such as 0.25 that changed on every row used to pass, and 0.175 was blocked by an accident of
   rounding. `skip=["constant"]` leaves it out.
 - Row hashes (`resend_hash`) are kept for the last 90 past batches. A batch from further back that is sent again is

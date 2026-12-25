@@ -46,11 +46,11 @@ KINDS = ("sum", "reference", "domain", "order", "zero_when", "not_null", "batch_
 EXPERIMENTAL = ("product", "non_negative", "not_after_day")      # rule kinds learned only when asked for
 NEEDS_DAY = ("batch_day", "not_after_day")         # not checked when the batch comes without its day
 
-# product and non_negative
+# product and non_negative (MIN_ROWS also for constant)
 MODE_MAX = 0.97      # a factor whose most frequent value covers more of its rows takes part in no product
 MOVE_MIN = 1.05      # a factor's 99th percentile (in size) must be at least this times its 1st
 SPREAD_MIN = 1.0     # a target's 90th percentile less its 10th must be at least this
-MIN_ROWS = 30        # a pair needs this many rows; a never-negative group this many values in every past batch
+MIN_ROWS = 30        # a pair needs this many rows; a never-negative group, or a constant, this many values in every past batch
 MIN_NONZERO = 0.3    # a pair needs this share of its rows non-zero on both sides
 QUICK_HOLD = 0.3     # on the quick look, a pair that holds on less is dropped
 GROUP_FROM = 0.5     # a pair that holds on this share (and under 1 - MAX_RATE) is looked at inside groups
@@ -369,17 +369,20 @@ def candidates(hist, refs, skip=(), overrides=None, need=1 - MAX_RATE):
 
 
 def constants(hist, nums):
-    """Amount columns that held one value in all rows of all past batches, empty cells left out."""
+    """Amount columns that held one value in all rows of all past batches, empty cells left out. A column with under
+    MIN_ROWS values in some past batch says too little: its next value may well be another."""
     out = []
     for c in nums:
         seen = set()
         for _, df in hist:
             v = _num(df[c])
-            seen.update(np.unique(v[~np.isnan(v)])[:2].tolist())
-            if len(seen) > 1:
+            v = v[~np.isnan(v)]
+            seen.update(np.unique(v)[:2].tolist())
+            if len(v) < MIN_ROWS or len(seen) > 1:
                 break
-        if len(seen) == 1 and np.isfinite(min(seen)):
-            out.append(dict(type="constant", a=c, v=min(seen)))
+        else:
+            if np.isfinite(min(seen)):
+                out.append(dict(type="constant", a=c, v=min(seen)))
     return out
 
 

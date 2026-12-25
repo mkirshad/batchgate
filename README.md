@@ -164,7 +164,7 @@ comes with a new fit.
 | `unique` | `order_id has no repeated values` |
 | `no_duplicate_rows` | `no fully duplicated rows` |
 | `determines` | `each store has one region` |
-| `constant` (an amount column that held one value in all of history) | `rate is always 0.175` |
+| `constant` (an amount column that held one value in all of history, at least 30 times in every batch) | `rate is always 0.175` |
 | `product` (off, experimental; also per group of a small code column) | `amount = qty x price`, `liters = 0.001 x qty x ml` |
 | `non_negative` (off, experimental; inside one group it is a note) | `price never negative`, `amount never negative when kind=sale` |
 
@@ -294,9 +294,8 @@ How to read this honestly:
 
 **Where it is weak.** Faults that keep every rule true are left to the drift log: a unit change on a column with no
 rule, a group that loses part of its rows, a number column emptied on a small share of rows when it already had gaps.
-Rows that are simply missing are seen by the drift log only when they are few against all of history, and not at all
-when every past batch had exactly the same number of rows; `row_count` (experimental) looks at the count itself, by
-weekday. Data whose rules are only nearly true gives fewer rules (the grid's generation-by-fuel sum holds on 82% of
+Rows that are simply missing are seen by the drift log only when the batch is small against all of history, so a
+Monday with a Sunday's rows passes; `row_count` (experimental) looks at the count by weekday. Data whose rules are only nearly true gives fewer rules (the grid's generation-by-fuel sum holds on 82% of
 rows) unless `--min-hold` (experimental) lowers the limit. None of the experimental parts has a result on unseen data
 yet. Rules learned in winter can break in
 summer (all grid false alarms are of this kind): learn from history that covers the seasons you will check, and drop

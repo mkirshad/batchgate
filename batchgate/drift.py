@@ -6,12 +6,15 @@ Form 2, written by every new fit:
   - more rows than history is growth, not drift: only fewer rows count
   - limits are wider for a short history (widen)
   - a metric with no spread in history gives no z, and infinite values are left out of mean and sd
+  - the row count always has a spread, at least ROWS_SPREAD of its mean: a feed with the same number of rows every
+    day still sees rows go missing
 """
 import numpy as np
 import pandas as pd
 from .rules import kinds
 
 NO_SPREAD = 1e-9     # form 2: a spread under this share of the mean is rounding, not spread
+ROWS_SPREAD = 0.01   # form 2: the spread of the row count is at least this share of its mean
 # 99.865th percentile of Student's t with n - 1 degrees of freedom, times sqrt(1 + 1/n), over the same for n = 30
 WIDEN = {5: 2.17, 6: 1.78, 7: 1.57, 8: 1.44, 9: 1.35, 10: 1.29, 11: 1.24, 12: 1.2, 13: 1.17, 14: 1.15, 15: 1.13,
          16: 1.11, 17: 1.09, 18: 1.08, 19: 1.07, 20: 1.06, 21: 1.05, 22: 1.04, 23: 1.04, 24: 1.03, 25: 1.02, 26: 1.02,
@@ -64,6 +67,7 @@ class DriftLog:
         H = pd.DataFrame([metrics(df, cols, extra, codes) for _, df in hist])
         mu, sd, rows = H.mean(), H.std(), [len(df) for _, df in hist]
         sd = sd.where(sd > NO_SPREAD * mu.abs().clip(lower=1))
+        sd["rows"] = max(float(np.std(rows, ddof=1)), ROWS_SPREAD * mu["rows"])
         return cls(cols, mu, sd, extra, 2, len(hist), min(rows), max(rows))
 
     def to_dict(self):
