@@ -543,14 +543,15 @@ class Gate:
     def audit(self, batches, refs=None):
         """Experimental: which rules break on clean later batches, so that a rule that was only true for a season can
         be dropped before it raises a false alarm. batches: as the history of fit, but a batch may lack a column: the
-        rules that read it then count as clearly broken. What check only notes is not counted as broken. Reads only: the gate stays as it is."""
+        rules that read it then count as clearly broken. What check only notes is counted as noted, not as broken.
+        Reads only: the gate stays as it is."""
         refs = refs or {}
         self._need_refs(refs)
         hist = _batches(batches, alike=False)
         if not hist:
             raise ValueError("no batches with rows to audit the rules on")
-        rows = [dict(number=n, rule=R.describe(r), batches=0, broken=0, clear=0, worst=0.0, hist_max=float(r["hist_max"]))
-                for n, r in enumerate(self.rules, 1)]
+        rows = [dict(number=n, rule=R.describe(r), batches=0, broken=0, clear=0, noted=0, worst=0.0,
+                     hist_max=float(r["hist_max"])) for n, r in enumerate(self.rules, 1)]
         unusual, extreme, metrics = 0, 0, Counter()
         for day, df in hist:
             df = self._prepare(df)[0]
@@ -559,10 +560,15 @@ class Gate:
                     continue
                 gone = any(c not in df.columns for c in R.columns(r))
                 rate = 1.0 if gone else R.rate(r, df, day, refs)
-                level = None if R.is_note(r) else "clear" if gone else R.level(rate, r["hist_max"])
+                level = "clear" if gone else R.level(rate, r["hist_max"])
+                if R.is_note(r):                                     # noted when check notes it, never broken
+                    noted, level = level is not None, None
+                else:
+                    noted = level is None and rate > r["hist_max"]
                 row["batches"] += 1
                 row["broken"] += level is not None
                 row["clear"] += level == "clear"
+                row["noted"] += noted
                 row["worst"] = max(row["worst"], float(rate))
             z, where, _ = self._drift(df)
             unusual += z > self.drift_warn

@@ -52,7 +52,7 @@ holds real rows of your batch**: keep it only where that data may go. In Python:
 A rule broken on only a few rows, under the limit of a slight break, is listed as a note with its count and never
 blocks. On data whose rules were a little broken in history, or were learned as true of all history (one value per
 key), such a note on a clean batch is ordinary. A note that comes back every day names a rule that does not quite
-hold: `gate.audit(...)` gives the worst rate of every rule on later batches, and `batchgate drop` removes it.
+hold: `batchgate audit` names the rule and `batchgate drop` removes it.
 
 `fit` takes one file per batch (a pattern such as `"past/*.csv"` is expanded, oldest name first), or one file with
 `--split-by`. CSV files written with another separator, decimal mark or encoding are read with `--sep ";"` (or
@@ -147,8 +147,8 @@ Before trusting old rules, ask which of them break on newer batches you know to 
 batchgate audit rules.json newer.csv --split-by order_date --ref stores=stores.csv:store_id
 ```
 
-`batchgate audit` lists each rule that broke (what `check` only notes is not listed), on how many batches and on what share of rows, and how to drop it. It
-changes nothing. In Python: `gate.audit(newer_batches, refs)`.
+`batchgate audit` lists each rule that broke or was a little over its history, on how many batches and on what share of
+rows, and how to drop it. It changes nothing. In Python: `gate.audit(newer_batches, refs)`.
 
 A rules file written by an earlier version keeps the verdicts that version gave: the drift log's new way of judging
 comes with a new fit.

@@ -454,19 +454,24 @@ def _audit(a):
     g = Gate.load(a.rules)
     r = g.audit(_read_history(a), refs_from(a))
     n = _batches(r["batches"])
-    broke = [x for x in r["rules"] if x["broken"]]
+    listed = [x for x in r["rules"] if x["broken"] or x["noted"]]
     unchecked = sum(x["batches"] == 0 for x in r["rules"])
     print("audit of %s on %s" % (a.rules, n))
-    for x in broke:
-        print("%4d  %s    broken in %d of %s (clear in %d), worst %.2f%% of rows (history at most %.2f%%)" % (
-            x["number"], x["rule"], x["broken"], _batches(x["batches"]), x["clear"], 100 * x["worst"], 100 * x["hist_max"]))
+    for x in listed:
+        if x["broken"]:
+            said = "broken in %d of %s (clear in %d)" % (x["broken"], _batches(x["batches"]), x["clear"])
+            said += ", a little over in %d more" % x["noted"] if x["noted"] else ""
+        else:
+            said = "a little over its history in %d of %s" % (x["noted"], _batches(x["batches"]))
+        print("%4d  %s    %s, worst %.2f%% of rows (history at most %.2f%%)" % (
+            x["number"], x["rule"], said, 100 * x["worst"], 100 * x["hist_max"]))
     d = r["drift"]
     print("drift: extreme in %d of %s%s" % (d["extreme"], n, " (%s)" % ", ".join(
         "%s %d" % kv for kv in sorted(d["metrics"].items(), key=lambda kv: -kv[1])) if d["metrics"] else ""))
     if unchecked:
         print("%s not checked: the batches came without a day" % ("1 rule was" if unchecked == 1 else "%d rules were" % unchecked))
-    if broke:
-        never = len(r["rules"]) - len(broke) - unchecked
+    if listed:
+        never = len(r["rules"]) - len(listed) - unchecked
         print("%d rule%s never broke" % (never, "" if never == 1 else "s"))
         print("to remove a rule: batchgate drop %s NUMBER" % a.rules)
     else:

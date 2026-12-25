@@ -41,7 +41,7 @@ More mature
 Richer (all experimental, off unless asked for, with no result on unseen data yet)
 - `row_count` (`add=["row_count"]`, `--add row_count`): far fewer or far more rows than usual, judged by weekday when
   history has at least 4 batches of it.
-- `batchgate audit rules.json newer.csv ...` and `Gate.audit(batches, refs)`: which rules break on clean later
+- `batchgate audit rules.json newer.csv ...` and `Gate.audit(batches, refs)`: which rules break, or are a little over their history, on clean later
   batches, so a seasonal rule can be dropped before it raises a false alarm. It changes nothing.
 - `Gate.fit(..., min_hold=0.8)` and `batchgate fit --min-hold 0.8`: lowers the limit a candidate rule must meet in
   every past batch from 98% to the share given. It widens sums, products and date orders. Number orders, zero-when,
