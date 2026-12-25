@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0
+## 0.6.0 (2026-12-25)
 
 A rules file written by an earlier version keeps the verdicts it gave; only notes may be added. A new fit writes
 format 5, which 0.5.0 refuses with "written by a newer batchgate".
