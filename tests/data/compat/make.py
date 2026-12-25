@@ -70,6 +70,10 @@ def cases():
     d = good.copy()
     d["invoice_time"] += pd.Timedelta(days=1)
     out["again"] = d                                         # checked on the next day, with `good` as the previous batch
+    d = good.copy()
+    d.loc[7, "price"] = np.inf
+    d.loc[7, "total"] += 5.0
+    out["infinite"] = d                                      # a note and a slight break with the same rate, in that order
     return out
 
 

@@ -200,6 +200,56 @@
   "drift_z": 2.9772041673757843,
   "drift_metric": "qty.mean"
  },
+ "infinite": {
+  "block": false,
+  "reasons": [],
+  "breaks": [
+   {
+    "rule": "qty=9 keeps at least 7.33% of rows (today 5.67%)",
+    "rate": 0.056666666666666664,
+    "tolerance": 0.07333333333333333,
+    "level": "note",
+    "source": "presence"
+   },
+   {
+    "rule": "tax = 0.17 x qty x price when exempt=0",
+    "rate": 0.003816793893129771,
+    "tolerance": 0.0,
+    "level": "slight",
+    "source": "rule"
+   },
+   {
+    "rule": "infinite values in price",
+    "rate": 0.0033333333333333335,
+    "tolerance": 0.0,
+    "level": "note",
+    "source": "batch"
+   },
+   {
+    "rule": "total = net + tax + shipping",
+    "rate": 0.0033333333333333335,
+    "tolerance": 0.0,
+    "level": "slight",
+    "source": "rule"
+   },
+   {
+    "rule": "price <= total",
+    "rate": 0.0033333333333333335,
+    "tolerance": 0.0,
+    "level": "slight",
+    "source": "rule"
+   },
+   {
+    "rule": "net = qty x price",
+    "rate": 0.0033333333333333335,
+    "tolerance": 0.0,
+    "level": "slight",
+    "source": "rule"
+   }
+  ],
+  "drift_z": 2.9772041673757843,
+  "drift_metric": "qty.mean"
+ },
  "lost_column": {
   "block": true,
   "reasons": [
