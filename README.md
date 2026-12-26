@@ -399,15 +399,15 @@ Found after the test, by reading the recorded verdicts, what each fit had learne
   and `resend_hash` knew them.
 - `row_count` caught the batch with a tenth of its rows and the batch with a second week on top on 30 of 30 days each
   (the default fit: 30 and 2). Half a day's rows, made twice, it caught on 9 and on 8 of 30 days only, 14 April among
-  them, and it gave a note on most of the other days. The 8 count in its 68 of 90; the 9 are the whole step from 558
-  to 566 in the table. The test months had about 28% more rows a day than history, so half of a spring day's rows
-  was close to the count of a winter day. On 43 of the 91 clean days it gave a note for more rows than any past batch
-  of that weekday.
+  them, and it gave a note on most of the other days. The 8 count in its 68 of 90; the 9, against the default
+  fit's 1, are the whole step from 558 to 566 in the table. The test months had about 28% more rows a day than
+  history, so half of a spring day's rows was close to the count of a winter day. On 43 of the 91 clean days it gave
+  a note for more rows than any past batch of that weekday.
 - `unit_signature` did not watch the miles column. As whole columns it watched tips, tolls, extras and the four
   coordinates; inside groups the same, and the trip's seconds in 3 groups. It saw nothing; it did not look and miss.
   Why it left the miles out was not looked into.
 - Lowering the total by the toll changes few rows: the toll is zero on about 99 trips in 100 in every past batch.
-- With `min_hold=0.8` the one added rule put its name into the reasons of 120 batches that were blocked anyway.
+- With `min_hold=0.8` the one added rule added itself to the alarm of 120 batches that were blocked anyway.
 - `presence` missed the company that lost half its rows (1 of 30), as on the earlier data. It gave notes on 73 of the
   91 clean days.
 - The default fit gave at least one note on 72 of the 91 clean days: on 65 of them a company name that history did
