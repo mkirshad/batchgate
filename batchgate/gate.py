@@ -18,8 +18,9 @@ non_negative (price never negative) and not_after_day (no date after the batch's
 
 Notes (level "note") are reported and never block: a rule broken a little above its history but under the limit of a
 slight break, values a little under their past share (presence), a never-negative rule inside one group, a row count
-just outside history (row_count), and about the batch itself (source "batch"): columns history did not have, infinite
-values, more rows than any past batch, rules that are old.
+just outside history (row_count), and about the batch itself (source "batch"): columns history did not have, columns
+of history the batch lacks (those no broken rule already names), infinite values, more rows than any past batch, rules
+that are old.
 
 Gate.bad_rows lists the rows that broke a rule; Gate.audit says which rules break on clean later batches.
 
@@ -49,6 +50,8 @@ FEW = 10                                            # fewer past batches than th
 MAX_SMALL = 5                                       # small breaks listed per batch; the rest are counted in one note
 OLD_AFTER = 90                                      # days after which a note says to fit again
 BAD_ROWS = 10000                                    # rows listed by bad_rows unless told otherwise
+YEAR = "((?!0000)[0-9]{4}|[0-9]{2})"
+QUARTER = re.compile(YEAR + "-?Q([1-4])|([1-4])Q-?" + YEAR, re.IGNORECASE)      # 2014Q2, 2Q2014
 ROW, RULES = "batchgate_row", "batchgate_rules"     # the columns bad_rows puts in front
 LIST_OF = ("history must be a list of DataFrames or of (day, DataFrame) pairs, one per past batch, oldest first")
 
@@ -132,9 +135,19 @@ def _cls(s):
     return "text" if R.is_text(s) else "other"
 
 
+def _quarter_start(text):
+    """2014Q2 -> 2014-04-01, any other text as it is. Later versions of pandas will not read a quarter as a date."""
+    m = QUARTER.fullmatch(text)
+    if not m:
+        return text
+    year, quarter = m.group(1) or m.group(4), int(m.group(2) or m.group(3))
+    return "%s-%02d-01" % (year if len(year) == 4 else "20" + year, 3 * quarter - 2)
+
+
 def as_day(d):
-    """A batch's day: the date as written. A time is dropped, and a time zone is dropped without converting."""
-    t = pd.Timestamp(d)
+    """A batch's day: the date as written. A time is dropped, and a time zone is dropped without converting. A quarter
+    (2014Q2) is its first day."""
+    t = pd.Timestamp(_quarter_start(d) if isinstance(d, str) else d)
     if t is pd.NaT:
         raise ValueError("not a day: %r" % (d,))
     if t.tzinfo is not None:
@@ -456,12 +469,13 @@ class Gate:
             return Verdict(True, ["the batch is empty"])
         day = None if day is None else as_day(day)
         df, unread = self._prepare(df)
+        absent = self._split_rules(df, day)[1]
         found = [(lv, Break(t, r, h, "note" if lv == "small" else lv, rows=int(bad.sum())))
                  for t, r, h, lv, bad in self._broken(df, unread, day, refs)]
         firm = [[b for lv, b in part if lv != "small"] for part in (found[:len(unread)], found[len(unread):])]
-        breaks = firm[0] + self._notes(df, day) + firm[1]                # as 0.5.0 ordered them, for equal rates
+        breaks = firm[0] + self._notes(df, day, absent) + firm[1]        # as 0.5.0 ordered them, for equal rates
         breaks += [Break(R.describe(r) + " (column missing)", 1.0, r["hist_max"], "note" if R.is_note(r) else "clear")
-                   for r in self._split_rules(df, day)[1]]
+                   for r in absent]
         breaks += self._added_breaks(df, day, previous)
         breaks += _small_notes([b for lv, b in found if lv == "small"])
         z, where, parts = self._drift(df)
@@ -489,13 +503,18 @@ class Gate:
             said += [("row_count", x) for x in A.check_row_count(self.added["row_count"], len(df), day)]
         return [Break(t, r, h, lv, source, style == "floor") for source, (t, r, h, lv, style) in said]
 
-    def _notes(self, df, day):
-        """Said about the batch, never blocking: columns history did not have, infinite values, more rows than any
-        past batch, rules that are old."""
+    def _notes(self, df, day, absent):
+        """Said about the batch, never blocking: columns history did not have, columns of history it lacks, infinite
+        values, more rows than any past batch, rules that are old. absent: the rules reported as "(column missing)"."""
         out = []
         new = [c for c in df.columns if c not in self.schema] if self.schema else []
         if new:
             out.append(Break("columns not in history: %s" % ", ".join(map(str, new)), 0.0, 0.0, "note", "batch"))
+        named = {c for r in absent for c in R.columns(r)}
+        lost = [c for c in self.schema if c not in df.columns and c not in named]
+        if lost:
+            out.append(Break("columns of history not in the batch: %s" % ", ".join(map(str, lost)), 0.0, 0.0, "note",
+                             "batch"))
         nums = [c for c in df.columns if pd.api.types.is_float_dtype(df[c])]
         if nums and len(df):
             inf = np.column_stack([np.isinf(df[c].to_numpy(dtype="float64", na_value=np.nan)) for c in nums])

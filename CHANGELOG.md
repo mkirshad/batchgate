@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.7.0 (unreleased)
+
+No verdict changes: the same batches are blocked and passed, for the same reasons, with a rules file of any version. A
+verdict may only gain the one new note below. The rules file stays format 5, so 0.6.0 reads a file that 0.7.0 wrote.
+
+Added
+- `batchgate check ... --log verdicts.jsonl` adds one line per check to a file: the time (UTC), the file names of the
+  batch and of the rules, a fingerprint of the rules file, the day, the row count, the verdict with its breaks, and the
+  largest drift z. A check that could not run is a line too, with the message that was printed. The log holds no row
+  of the batch. Checks that finish at the same moment each get their line (the line is added under a lock).
+  A log that cannot be written gives a warning and leaves the verdict and the exit code as they are.
+- `batchgate log verdicts.jsonl [--last N]` shows such a file: how many checks passed, were blocked or could not run,
+  the last checks, and on how many checks each rule was broken or noted. Command line only.
+- A note that never blocks: `columns of history not in the batch: a, b`, when the batch lacks columns that history had
+  and no broken rule already names as missing. Until now a batch that lacked a column no rule reads passed without a
+  word. Rules files of earlier versions give the note too.
+
+Fixed
+- pandas 3.1 warned when the batch's day was given as a quarter (`2014Q2`), which pandas will stop reading. It is read
+  as before, as the day the quarter begins, without the warning.
+
 ## 0.6.0 (2026-12-25)
 
 A rules file written by an earlier version keeps the verdicts it gave; only notes may be added. A new fit writes

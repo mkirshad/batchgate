@@ -102,10 +102,31 @@ tickets) and as Markdown (for a GitHub job summary). When the check could not ru
 path that is the batch, the rules file, a `--ref` file or the `--previous` file is refused (exit code 2). In Python,
 `verdict.to_dict()` gives the same JSON.
 
+**A log of verdicts.** `batchgate check ... --log verdicts.jsonl` adds one line per check to a file, also when the check
+could not run. `batchgate log` shows what the file holds:
+
+```
+$ batchgate log verdicts.jsonl --last 3
+verdicts.jsonl: the last 3 of 12 checks: 1 passed, 1 blocked, 1 could not run
+last 3 checks:
+  2026-12-10T06:00:00Z  no day      ERROR  the batch could not be read
+  2026-12-11T06:00:00Z  2024-02-11  BLOCK  1 rule(s) clearly broken
+  2026-12-12T06:00:00Z  2024-02-12  PASS
+rules broken or noted:
+  total = net + tax + shipping    broken in 1 check (clear 1, slight 0)
+```
+
+A rule that is broken or noted on many checks may no longer hold: see "When to fit again". The log is only shown, it
+changes no verdict. It holds no row of the batch, but it does hold what the verdict prints: column names, and the
+values that stand in a rule (`vendor = 2`). The line of a check that could not run holds the message that was printed,
+which may name a full path or quote the database's answer with the query. Checks that finish at the same moment may
+write to one log: each gets its line. A log that cannot be written gives a warning; the verdict and the exit code stay as they are.
+Other tools keep such a history too, among them Great Expectations, Elementary and Soda.
+
 **The GitHub Action.**
 
 ```yaml
-- uses: mkirshad/batchgate@v0.6.0
+- uses: mkirshad/batchgate@v0.7.0
   with:
     file: data/incoming/invoices.csv
     rules: data/rules/invoices.json
@@ -258,7 +279,8 @@ BLOCK: 1 rule(s) clearly broken
 - Batches are never blocked by notes: a rule broken a little above its history but under the limit of a slight break
   (the five largest are listed, the rest counted), more rows than any past batch, rules more than 90 days old, values a
   little under their past share (`presence`), a never-negative rule broken inside one group, columns the batch has and
-  history did not, infinite values in number columns.
+  history did not, columns history had and the batch does not (when no broken rule already names them), infinite values
+  in number columns.
 
 Controls:
 
