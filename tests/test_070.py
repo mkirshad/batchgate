@@ -699,6 +699,20 @@ def test_version_and_changelog():
     assert "## 0.7.0" in log and log.index("## 0.7.0") < log.index("## 0.6.0")
 
 
+def test_the_readme_gives_the_test_on_unseen_data_with_the_citys_words():
+    """The numbers of the one run of 0.7.0 stay in the README, good and bad, with the disclaimer the City asks for."""
+    readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").replace("\n> ", " ").split())
+    for words in ("2 of 91 (2.2%)", "558 of 720 (77.5%)", "693 (67.9%)", "765 (75.0%)", "30 of 30 / 1 of 30",
+                  "68 of 90 / 33 of 90", "9 of 30 / 9 of 30", "This is one data set.",
+                  "The City of Chicago makes no claims as to the content, accuracy, timeliness, or completeness of any "
+                  "of the data provided at this site.", "is being used at one’s own risk."):
+        assert words in readme, words
+    assert "has a result on unseen data yet" not in readme
+    entry = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split("## 0.7.0")[1].split("## 0.6.0")[0]
+    assert "558 of the 720" in entry and "stay experimental" in entry
+    assert not re.search(r"\b(first|novel|new method)\b", entry, re.I)
+
+
 def test_the_examples_pin_the_tag_of_this_version():
     pin = "mkirshad/batchgate@v%s" % batchgate.__version__
     for name in ("README.md", "examples/README.md", "examples/github-workflow.yml"):
