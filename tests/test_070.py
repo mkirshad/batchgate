@@ -703,9 +703,13 @@ def test_the_readme_gives_the_test_on_unseen_data_with_the_citys_words():
     """The numbers of the one run of 0.7.0 stay in the README, good and bad, with the disclaimer the City asks for."""
     readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").replace("\n> ", " ").split())
     for words in ("2 of 91 (2.2%)", "558 of 720 (77.5%)", "693 (67.9%)", "765 (75.0%)", "30 of 30 / 1 of 30",
-                  "68 of 90 / 33 of 90", "9 of 30 / 9 of 30", "This is one data set.",
-                  "The City of Chicago makes no claims as to the content, accuracy, timeliness, or completeness of any "
-                  "of the data provided at this site.", "is being used at one’s own risk."):
+                  "68 of 90 / 33 of 90", "9 of 30 / 9 of 30", "0 of 61 and 0 of 61", "371 of 480 and 371 of 480",
+                  "534 of 696", "660 of 986", "This is one data set.",
+                  "This site provides applications using data that has been modified for use from its original source, "
+                  "www.cityofchicago.org, the official website of the City of Chicago. The City of Chicago makes no "
+                  "claims as to the content, accuracy, timeliness, or completeness of any of the data provided at this "
+                  "site. The data provided at this site is subject to change at any time. It is understood that the "
+                  "data provided at this site is being used at one’s own risk."):
         assert words in readme, words
     assert "has a result on unseen data yet" not in readme
     entry = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split("## 0.7.0")[1].split("## 0.6.0")[0]

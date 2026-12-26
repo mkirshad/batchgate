@@ -15,7 +15,7 @@ Added
   the last checks, and on how many checks each rule was broken or noted. Command line only.
 - A note that never blocks: `columns of history not in the batch: a, b`, when the batch lacks columns that history had
   and no broken rule already names as missing. Until now a batch that lacked a column no rule reads passed without a
-  word. Rules files of earlier versions give the note too.
+  word. Rules files of 0.2.0 and later give the note too.
 
 Fixed
 - pandas 3.1 warned when the batch's day was given as a quarter (`2014Q2`), which pandas will stop reading. It is read
@@ -27,7 +27,7 @@ Measured
   batches of the README's table (77.5%); on the three data sets it was built on, 0.6.0 caught 83.3% to 95.8%.
 - The experimental parts, each against a mark fixed beforehand: none blocked a clean day more. `presence` met its gain
   mark (the most frequent company gone: 30 of 30 days, against 1 of 30 without it). `row_count` (68 of 90, mark 90%),
-  `unit_signature` (9 of 30, as without it) and `min_hold` (no verdict changed) did not. `non_negative` and `audit` had
+  `unit_signature` (9 of 30, as without it) and `min_hold` (no batch changed between pass and block) did not. `non_negative` and `audit` had
   nothing left to show, `not_after_day` learned no rule, and the data holds no `product`. All parts stay experimental
   in 0.7.0; the README has every number.
 - The test found no error in the library: no check and no fit stopped.

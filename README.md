@@ -109,7 +109,7 @@ could not run. `batchgate log` shows what the file holds:
 $ batchgate log verdicts.jsonl --last 3
 verdicts.jsonl: the last 3 of 12 checks: 1 passed, 1 blocked, 1 could not run
 last 3 checks:
-  2026-12-10T06:00:00Z  no day      ERROR  the batch could not be read
+  2026-12-10T06:00:00Z  no day      ERROR  [Errno 2] No such file or directory: 'in/2024-02-10.csv'
   2026-12-11T06:00:00Z  2024-02-11  BLOCK  1 rule(s) clearly broken
   2026-12-12T06:00:00Z  2024-02-12  PASS
 rules broken or noted:
@@ -120,7 +120,9 @@ A rule that is broken or noted on many checks may no longer hold: see "When to f
 changes no verdict. It holds no row of the batch, but it does hold what the verdict prints: column names, and the
 values that stand in a rule (`vendor = 2`). The line of a check that could not run holds the message that was printed,
 which may name a full path or quote the database's answer with the query. Checks that finish at the same moment may
-write to one log: each gets its line. A log that cannot be written gives a warning; the verdict and the exit code stay as they are.
+write to one log: each gets its line. The log's name must end in `.jsonl` and may not be a file the check reads;
+otherwise the check does not run (exit code 2). A log that cannot be written gives a warning; the verdict and
+the exit code stay as they are.
 Other tools keep such a history too, among them Great Expectations, Elementary and Soda.
 
 **The GitHub Action.**
@@ -266,7 +268,7 @@ BLOCK: 1 rule(s) clearly broken
 - `Gate.fit(..., skip=["resend_hash"])` or `--skip resend_hash,completeness_all` leaves a default check out.
 - `Gate.fit(..., add=["presence", "row_count"])` or `--add presence,row_count,not_after_day` switches the experimental
   ones on. They have one test on data not seen before (see "How well it works"): none of them blocked a clean day
-  more, `presence` met its mark, `row_count` and `unit_signature` did not, and `not_after_day` learned no rule there.
+  more, `presence` met its gain mark, `row_count` and `unit_signature` did not, and `not_after_day` learned no rule there.
   One data set is little, so treat their alarms as hints. `unit_signature` does not watch columns that swing with the
   season, and it makes checking slower on tables with large group columns.
 - `Gate.fit(..., min_hold=0.8)` or `--min-hold 0.8` (experimental). It lowers the limit a rule must meet in every past
@@ -274,8 +276,8 @@ BLOCK: 1 rule(s) clearly broken
   orders, date = batch day, no date after the batch day, no repeated values, no duplicated rows, never negative, and
   reference rules that held on 95% to 98%. Number orders, zero-when, never-empty and determines rules are proposed
   only at about 99% of history as a whole, and that stays. A sum or product is searched on a sample of history, so one
-  right at the limit may or may not be found. In the test on data not seen before it added one sum rule and changed
-  no verdict.
+  right at the limit may or may not be found. In the test on data not seen before it added one sum rule, and no batch
+  changed between pass and block.
 - `resend_hash` keeps 1,000 row hashes for each of the last 90 past batches in the rules file (about 16 KB per
   batch). A batch from further back, sent again, is caught only when it is given as `previous=`. It needs date
   columns to be real dates: `fit` warns if a column holds dates as text. If rows normally repeat between batches
@@ -364,13 +366,16 @@ in every fit. No check and no fit stopped with an error. A check took 0.16 secon
 |---|---|
 | Yesterday's batch with its timestamps moved a day later | 30 |
 | Only 10% of the rows arrive | 30 |
-| 10% of the rows missing; 50% of the rows missing | 1; 1 |
+| 10% of the rows missing | 1 |
+| 50% of the rows missing (made twice, each time with other random rows) | 1 and 1 |
 | The most frequent company loses half its rows; all its rows | 1; 1 |
 | The batch plus the rows of the batch a week before, moved a week later | 2 |
 
 The experimental parts each had a mark fixed beforehand. The cost mark: the part blocks no clean day that the default
 fit passes. The gain mark: on its own fault it blocks at least 90% of the faulty batches and at least 10 points more
-than the default fit.
+than the default fit. Two parts had marks of their own. `min_hold`: at least 11 more of the 1,020 faulty batches
+blocked. `audit`, where every rule that broke on 2 or more of April's 30 clean days is dropped: in May and June the
+blocked clean days fall by at least half (gain), and the table's faults caught fall by no more than 2 points (cost).
 
 | Part | Cost mark | Its own fault: caught with the part / by the default fit | Gain mark |
 |---|---|---|---|
@@ -380,19 +385,29 @@ than the default fit.
 | rule kind `non_negative` | met | a flipped sign: 60 of 60 / 60 of 60 | not shown: the default fit already caught it |
 | rule kind `not_after_day` | met | (no rule learned: "date = batch day" already held) | not testable here |
 | rule kind `product` | met | (no product in this data) | no target here |
-| option `min_hold=0.8` | met | all 1,020: 693 / 693 | not met: one more rule, no verdict changed |
-| command `audit` | met | (no rule broke on 2 or more of April's 30 clean days, so nothing was dropped) | not shown |
+| option `min_hold=0.8` | met | all 1,020: 693 / 693 | not met: one more rule, no batch changed between pass and block |
+| command `audit` | met | May and June, before and after: clean days blocked 0 of 61 and 0 of 61; the table's faults 371 of 480 and 371 of 480 (no rule broke on 2 or more days, so none was dropped) | not shown: there was no blocked clean day to remove |
 
-Found after the test, by reading the recorded verdicts:
+Found after the test, by reading the recorded verdicts, what each fit had learned, and counts of the data:
 
+- One of the two blocked clean days, 14 April, was also a day with faults. The default fit blocked 33 of its 34 faulty
+  batches, 9 of them for the clean day's own reason and nothing else. Every "1" of the default fit above (rows
+  missing, the company's rows, one company's miles on 10% of rows) is that day: on the 29 days whose clean batch
+  passes, the default fit caught none of those. Without that day it caught 534 of 696 of the table's faults (76.7%)
+  and 660 of 986 of all (66.9%).
+- The second week on top was caught by the default fit on 2 and 5 April only. There the added rows came from history,
+  and `resend_hash` knew them.
 - `row_count` caught the batch with a tenth of its rows and the batch with a second week on top on 30 of 30 days each
-  (the default fit: 30 and 2). It caught half a day's rows on 8 of 30 days only, and gave a note on most of the other
-  days. The test months had about 28% more rows a day than history, so half of a spring day's rows was close to the
-  count of a winter day. On 43 of the 91 clean days it gave a note for more rows than any past batch of that weekday.
-- `unit_signature` did not watch the miles column: after the fit it watched tips, tolls, extras and the four
-  coordinates only. It saw nothing; it did not look and miss. Why it left the miles out was not looked into.
-- Lowering the total by the toll changes few rows: in a usual past batch the toll is zero on at least nine trips in
-  ten.
+  (the default fit: 30 and 2). Half a day's rows, made twice, it caught on 9 and on 8 of 30 days only, 14 April among
+  them, and it gave a note on most of the other days. The 8 count in its 68 of 90; the 9 are the whole step from 558
+  to 566 in the table. The test months had about 28% more rows a day than history, so half of a spring day's rows
+  was close to the count of a winter day. On 43 of the 91 clean days it gave a note for more rows than any past batch
+  of that weekday.
+- `unit_signature` did not watch the miles column. As whole columns it watched tips, tolls, extras and the four
+  coordinates; inside groups the same, and the trip's seconds in 3 groups. It saw nothing; it did not look and miss.
+  Why it left the miles out was not looked into.
+- Lowering the total by the toll changes few rows: the toll is zero on about 99 trips in 100 in every past batch.
+- With `min_hold=0.8` the one added rule put its name into the reasons of 120 batches that were blocked anyway.
 - `presence` missed the company that lost half its rows (1 of 30), as on the earlier data. It gave notes on 73 of the
   91 clean days.
 - The default fit gave at least one note on 72 of the 91 clean days: on 65 of them a company name that history did
@@ -432,8 +447,8 @@ rule, a group that loses part of its rows, a number column emptied on a small sh
 Rows that are simply missing are seen by the drift log only when the batch is small against all of history, so a Monday
 with a Sunday's rows passes; `row_count` (experimental) looks at the count by weekday. Data whose rules are only nearly
 true gives fewer rules (the grid's generation-by-fuel sum holds on 82% of rows) unless `--min-hold` (experimental)
-lowers the limit. On the one data set not seen before, only `presence` met its mark. Rules learned in winter can break in
-summer (all grid false alarms are of this kind): learn from history that covers the seasons you will check, and drop
+lowers the limit. On the one data set not seen before, only `presence` met its gain mark. Rules learned in winter can
+break in summer (all grid false alarms are of this kind): learn from history that covers the seasons you will check, and drop
 rules that turn out to be seasonal (`batchgate audit` finds them on later batches). Order rules between unrelated
 columns (`delay <= distance`) are harmless noise; `--skip order` removes them.
 
