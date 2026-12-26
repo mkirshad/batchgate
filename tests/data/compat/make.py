@@ -22,6 +22,7 @@ STORES = list(range(100, 130))
 REFS = {"stores": set(STORES)}
 DAY = "2024-01-20"
 EXPERIMENTAL = ["presence", "unit_signature", "product", "non_negative"]
+ADDED = {"0.5.0": EXPERIMENTAL, "0.6.0": EXPERIMENTAL + ["row_count", "not_after_day"]}      # what "-add" switches on
 
 
 def lines(day, seed, n=300):
@@ -78,7 +79,9 @@ def cases():
 
 
 def read_cases():
-    df = pd.read_csv(HERE / "cases.csv", float_precision="round_trip")
+    new = tuple(int(x) for x in pd.__version__.split(".")[:2]) >= (3, 1)          # 3.1 reads digit for digit unasked
+    exact = {} if new else {"float_precision": "round_trip"}
+    df = pd.read_csv(HERE / "cases.csv", **exact)
     return {k: g.drop(columns="case").reset_index(drop=True) for k, g in df.groupby("case", sort=False)}
 
 
@@ -95,7 +98,7 @@ def main(version, what=""):
     import batchgate
     from batchgate import Gate
     assert getattr(batchgate, "__version__", version) == version, batchgate.__version__
-    todo = [("", [])] + ([("-add", EXPERIMENTAL)] if version == "0.5.0" else [])
+    todo = [("", [])] + ([("-add", ADDED[version])] if version in ADDED else [])
     for tag, add in todo:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")

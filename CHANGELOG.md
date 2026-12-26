@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.7.0 (unreleased)
+
+No verdict changes: the same batches are blocked and passed, for the same reasons, with a rules file of any version. A
+verdict may only gain the one new note below. The rules file stays format 5, so 0.6.0 reads a file that 0.7.0 wrote.
+
+Added
+- `batchgate check ... --log verdicts.jsonl` adds one line per check to a file: the time (UTC), the file names of the
+  batch and of the rules, a fingerprint of the rules file, the day, the row count, the verdict with its breaks, and the
+  largest drift z. A check that could not run is a line too, with the message that was printed. The log holds no row
+  of the batch. Checks that finish at the same moment each get their line (the line is added under a lock).
+  A log that cannot be written gives a warning and leaves the verdict and the exit code as they are.
+- `batchgate log verdicts.jsonl [--last N]` shows such a file: how many checks passed, were blocked or could not run,
+  the last checks, and on how many checks each rule was broken or noted. Command line only.
+- A note that never blocks: `columns of history not in the batch: a, b`, when the batch lacks columns that history had
+  and no broken rule already names as missing. Until now a batch that lacked a column no rule reads passed without a
+  word. Rules files of 0.2.0 and later give the note too.
+
+Fixed
+- pandas 3.1 warned when the batch's day was given as a quarter (`2014Q2`), which pandas will stop reading. It is read
+  as before, as the day the quarter begins, without the warning.
+
+Measured
+- One test on data not seen before, planned in writing and run once on the frozen code: City of Chicago taxi trips,
+  January to June 2024 (3,163,930 rows). The default fit blocked 2 of 91 clean days and caught 558 of the 720 faulty
+  batches of the README's table (77.5%); on the three data sets it was built on, 0.6.0 caught 83.3% to 95.8%.
+- The experimental parts, each against a mark fixed beforehand: none blocked a clean day more. `presence` met its gain
+  mark (the most frequent company gone: 30 of 30 days, against 1 of 30 without it). `row_count` (68 of 90, mark 90%),
+  `unit_signature` (9 of 30, as without it) and `min_hold` (no batch changed between pass and block) did not. `non_negative` and `audit` had
+  nothing left to show, `not_after_day` learned no rule, and the data holds no `product`. All parts stay experimental
+  in 0.7.0; the README has every number.
+- The test found no error in the library: no check and no fit stopped.
+
 ## 0.6.0 (2026-12-25)
 
 A rules file written by an earlier version keeps the verdicts it gave; only notes may be added. A new fit writes

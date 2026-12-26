@@ -9,7 +9,9 @@
   batchgate drop  rules.json 4 7
   batchgate check new.csv -r rules.json [--ref NAME=table.csv:COLUMN ...] [--day 2024-04-01] [--rules-only]
                   [--previous yesterday.csv] [--report out.json] [--report out.md] [--bad-rows out.csv]
+                  [--log verdicts.jsonl]
   batchgate check --sql "select ..." --db-env DB_URL -r rules.json [--previous-sql "select ..."]
+  batchgate log   verdicts.jsonl [--last N]
   batchgate audit rules.json newer1.csv newer2.csv ... [--split-by DATE_COLUMN] [--ref NAME=table.csv:COLUMN ...]
   batchgate info  [rules.json]
 
@@ -21,6 +23,10 @@ pipeline can tell a blocked batch from a check that failed to run. --report writ
 .md), also when the check could not run. --bad-rows writes the rows that broke a rule to a .csv file: it holds real
 rows of the batch.
 
+--log adds one line per check to a .jsonl file: the time, the batch's file name and the verdict, also when the check
+could not run. `log` shows such a file: the last checks, and on how many checks each rule was broken or noted. The log
+changes no verdict.
+
 `audit` (experimental) says which rules break on clean later batches, so that a rule that was only true for a season
 can be dropped. It changes nothing.
 
@@ -31,12 +37,15 @@ batchgate sends nothing anywhere. `info` prints the versions in use and, for a r
 names, no values), ready to paste into a bug report.
 """
 import argparse
+import datetime
 import glob
+import hashlib
 import json
 import os
 import platform
 import re
 import sys
+import time
 import traceback
 import warnings
 from collections import Counter
@@ -49,6 +58,11 @@ from .gate import BAD_ROWS, Gate, _bare, as_day, check_row_names, readable_fitte
 
 ISSUES = "https://github.com/mkirshad/batchgate/issues"
 ENDINGS = (".json", ".md")
+LISTED = 10                                             # checks that `log` lists unless told otherwise
+WORDS = {"pass": "PASS", "block": "BLOCK", "error": "ERROR"}      # the verdicts a log line may hold
+LEVELS = ("note", "slight", "clear")                    # of a break, the least first
+LOCK_WAIT, LOCK_PAUSE = 10.0, 0.005                     # seconds to wait for another check's line; between two tries
+LOCK_AT = 1 << 62                                       # Windows: the byte held, far past any log, so reading is never refused
 
 
 def _parse_dates(df):
@@ -289,6 +303,16 @@ def _bad_rows_path(a):
     return path
 
 
+def _log_path(a):
+    """The --log path, refused before anything is read unless it ends in .jsonl and is no file the check reads."""
+    if a.log is None:
+        return None
+    if os.path.splitext(a.log)[1].lower() != ".jsonl":
+        raise ValueError("--log %s: the file name must end in .jsonl" % a.log)
+    _refuse_same("--log", a.log, _inputs(a))
+    return a.log
+
+
 def _make_folder(path):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
 
@@ -323,6 +347,218 @@ def _error_reports(state, text):
             print("batchgate: the report could not be written: %s" % e, file=sys.stderr)
 
 
+# ---------------------------------------------------------------- the verdict log
+
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def _batch_name(a):
+    """The batch's file name without its folder, "sql" for a query, None when no batch was named."""
+    return "sql" if a.sql else os.path.basename(a.file) if a.file else None
+
+
+def _one_line(text):
+    return " ".join(str(text).split())
+
+
+def _rules_id(path):
+    """Tells one rules file from another: the start of the SHA-256 of its bytes."""
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()[:16]
+
+
+def _half_line(f):
+    """Whether an open file ends inside a line, as a killed run may leave it."""
+    if f.seek(0, os.SEEK_END) == 0:
+        return False
+    f.seek(-1, os.SEEK_END)
+    return f.read(1) != b"\n"
+
+
+def _try_lock(f):
+    """-> True: the log is held for this check. False: another check holds it. None: no lock to be had here (a file
+    system without locks), and the line is added without one."""
+    if os.name == "nt":
+        import msvcrt
+        f.seek(LOCK_AT)
+        try:
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    try:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    except OSError:
+        return None
+    return True
+
+
+def _lock(f):
+    """Hold the log while a line is added, waiting a little for another check to finish its own. Without it two
+    checks that end at the same moment write into each other's line (Windows: an append is a seek and then a write)
+    or leave an empty line between them. Reading the log is never held up. -> whether a lock is held"""
+    until = time.monotonic() + LOCK_WAIT
+    while True:
+        got = _try_lock(f)
+        if got is not False:
+            return bool(got)
+        if time.monotonic() >= until:
+            raise OSError("another check is writing to it")
+        time.sleep(LOCK_PAUSE)
+
+
+def _unlock(f):
+    if os.name == "nt":
+        import msvcrt
+        f.seek(LOCK_AT)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
+def _append_line(path, entry):
+    """One JSON object as one line at the end of the file."""
+    line = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
+    _make_folder(path)
+    with open(path, "a+b", buffering=0) as f:            # opened to append: every write goes to the end
+        locked = _lock(f)
+        try:
+            if _half_line(f):
+                line = b"\n" + line                     # else this line would be lost with the half one
+            left = memoryview(line)
+            while left:
+                left = left[f.write(left):]
+        finally:
+            if locked:
+                _unlock(f)
+
+
+def _add_to_log(state, said, rules=None):
+    """The check's line in the --log file, never more than one. A log that cannot be written is a warning and changes
+    nothing else. rules: the rules file the verdict was made with."""
+    from . import __version__
+    log, state["log"] = state.get("log"), None
+    if log is None:
+        return
+    path, batch, rules_name = log
+    try:
+        entry = {"batchgate": __version__, "at": _now().strftime("%Y-%m-%dT%H:%M:%SZ"), "batch": batch,
+                 "rules": rules_name}
+        if rules is not None:
+            entry["rules_id"] = _rules_id(rules)
+        _append_line(path, {**entry, **said})
+    except Exception as e:
+        print("batchgate: the log could not be written: %s" % _one_line(e), file=sys.stderr)
+
+
+def _is_check(e):
+    """Whether a line of a log can be shown: another tool may have written to the file."""
+    if not isinstance(e, dict) or e.get("verdict") not in tuple(WORDS):
+        return False
+    reasons, breaks = e.get("reasons", []), e.get("breaks", [])
+    return isinstance(reasons, list) and isinstance(breaks, list) and all(
+        isinstance(b, dict) and isinstance(b.get("rule"), str) and isinstance(b.get("source"), str)
+        and b.get("level") in LEVELS for b in breaks)
+
+
+def read_log(path):
+    """-> (the checks in a log file, oldest first, how many lines could not be read)"""
+    checks, unread = [], 0
+    with open(path, "rb") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            try:
+                e = json.loads(line.decode("utf-8-sig"))
+            except (ValueError, RecursionError):         # not JSON, not UTF-8, or nested without end
+                e = None
+            if _is_check(e):
+                checks.append(e)
+            else:
+                unread += 1
+    return checks, unread
+
+
+def _logged_rule(b):
+    """What a break counts for in `log`: its rule, a check beside the rules by its name (its text holds numbers that
+    differ every day), or None for a note about the batch and for the line that counts small breaks."""
+    if b["source"] == "batch" or _bare(b["source"], b.get("rate"), b.get("rows")):
+        return None
+    return b["rule"].removesuffix(" (column missing)") if b["source"] == "rule" else "[%s]" % b["source"]
+
+
+def _count_rules(checks):
+    """-> [(rule, {level: checks})], most often broken first. A check counts once per rule, by its worst level."""
+    counts = {}
+    for e in checks:
+        worst = {}
+        for b in e.get("breaks", []):
+            rule = _logged_rule(b)
+            if rule is not None:
+                worst[rule] = max(worst.get(rule, 0), LEVELS.index(b["level"]))
+        for rule, level in worst.items():
+            counts.setdefault(rule, Counter())[LEVELS[level]] += 1
+    return sorted(counts.items(), key=lambda kv: (-kv[1]["clear"] - kv[1]["slight"], -kv[1]["note"], kv[0]))
+
+
+def _checks(n):
+    return "%d check%s" % (n, "" if n == 1 else "s")
+
+
+def _rule_lines(counts):
+    if not counts:
+        return ["no rule was broken or noted"]
+    lines, width = ["rules broken or noted:"], min(60, max(len(rule) for rule, _ in counts))
+    for rule, n in counts:
+        said, broken = [], n["clear"] + n["slight"]
+        if broken:
+            said.append("broken in %s (clear %d, slight %d)" % (_checks(broken), n["clear"], n["slight"]))
+        if n["note"]:
+            said.append("noted in %s" % _checks(n["note"]))
+        lines.append("  %-*s    %s" % (width, rule, ", ".join(said)))
+    return lines
+
+
+def _check_line(e):
+    said = e.get("error", "") if e["verdict"] == "error" else "; ".join(map(str, e.get("reasons", [])))
+    return ("  %-20s  %-10s  %-5s  %s" % (e.get("at") or "no time", e.get("day") or "no day", WORDS[e["verdict"]],
+                                          _one_line(said))).rstrip()
+
+
+def describe_log(path, last=None):
+    """The lines that `batchgate log` prints. last: look at this many checks only, the last ones."""
+    if last is not None and last < 1:
+        raise ValueError("--last must be 1 or more, got %d" % last)
+    (checks, unread), name = read_log(path), os.path.basename(path)
+    of = _checks(len(checks))
+    if last is not None and last < len(checks):
+        checks, of = checks[-last:], "the last %d of %s" % (last, of)
+    if checks:
+        n = Counter(e["verdict"] for e in checks)
+        lines = ["%s: %s: %d passed, %d blocked%s" % (name, of, n["pass"], n["block"],
+                                                      ", %d could not run" % n["error"] if n["error"] else "")]
+        listed = checks if last is not None else checks[-LISTED:]
+        lines += ["last %s:" % _checks(len(listed))] + [_check_line(e) for e in listed]
+        lines += _rule_lines(_count_rules(checks))
+        files = {str(e["rules_id"]) for e in checks if e.get("rules_id")}
+        if len(files) > 1:
+            lines.append("these checks used %d different rules files" % len(files))
+    else:
+        lines = ["%s: no checks" % name]
+    if unread:
+        lines.append("1 line could not be read and was left out" if unread == 1 else
+                     "%d lines could not be read and were left out" % unread)
+    return lines
+
+
 def _show_warning(message, category, filename, lineno, file=None, line=None):
     print("batchgate: warning: %s" % message, file=sys.stderr)
 
@@ -338,6 +574,7 @@ def main(argv=None):
             return _run(argv, state)
         except (ValueError, OSError) as e:               # a wrong option, too little history, a file not found
             print("batchgate: %s" % e, file=sys.stderr)
+            _add_to_log(state, {"verdict": "error", "block": None, "error": str(e)})
             _error_reports(state, str(e))
             return 2
         except Exception as e:                           # not expected: show it and say where to report it
@@ -345,7 +582,9 @@ def main(argv=None):
             print("\nbatchgate: this error was not expected and may be a bug. Please report it at %s\n"
                   "with the lines above and the output of `batchgate info` (it shows versions and counts only, "
                   "no column names or values)." % ISSUES, file=sys.stderr)
-            _error_reports(state, "%s: %s" % (type(e).__name__, e))
+            text = "%s: %s" % (type(e).__name__, e)
+            _add_to_log(state, {"verdict": "error", "block": None, "error": text})
+            _error_reports(state, text)
             return 2
 
 
@@ -389,6 +628,7 @@ def _parser():
     c.add_argument("--previous", help="the batch accepted before this one: catches the same file delivered again")
     c.add_argument("--report", action="append", help="write the verdict to this file, .json or .md (may be repeated)")
     c.add_argument("--bad-rows", help="write the rows that broke a rule to this .csv file (real rows of the batch)")
+    c.add_argument("--log", help="add the verdict as one line to this .jsonl file (see `batchgate log`)")
     c.add_argument("--sql", help="read the batch from a database with this query (needs --db-env)")
     c.add_argument("--previous-sql", help="read the batch accepted before this one with this query")
     c.add_argument("--db-env", help="environment variable holding the database connection string")
@@ -398,6 +638,9 @@ def _parser():
     d = sub.add_parser("drop", help="remove rules from a rules file by their number in `show`")
     d.add_argument("rules")
     d.add_argument("numbers", nargs="+", type=int)
+    v = sub.add_parser("log", help="show a file written by check --log: the last checks, and how often each rule broke")
+    v.add_argument("file")
+    v.add_argument("--last", type=int, metavar="N", help="look at the last N checks only, and list them all")
     u = sub.add_parser("audit", help="experimental: which rules break on clean later batches (changes nothing)")
     u.add_argument("rules")
     u.add_argument("files", nargs="*", help="later batches, one file each, or one file with --split-by; patterns allowed")
@@ -412,6 +655,9 @@ def _run(argv, state):
 
     if a.cmd == "info":
         print("\n".join(info(a.rules)))
+        return 0
+    if a.cmd == "log":
+        print("\n".join(describe_log(a.file, a.last)))
         return 0
     if a.cmd == "fit":
         return _fit(a)
@@ -502,7 +748,9 @@ def _batches(n):
 
 def _check(a, state):
     from . import __version__
-    state["reports"] = _report_paths(a)          # refused before the batch is read
+    log = _log_path(a)                           # refused before the batch is read, and before a report is written
+    state["log"] = None if log is None else (log, _batch_name(a), os.path.basename(a.rules))
+    state["reports"] = _report_paths(a)
     bad_rows = _bad_rows_path(a)
     if (a.file is None) == (a.sql is None):
         raise ValueError("give the batch as a file or as --sql, not both" if a.file else
@@ -527,14 +775,15 @@ def _check(a, state):
     else:
         previous = None
     v = g.check(df, day, refs, previous=previous)
+    of, said = {"day": None if day is None else str(day.date()), "rows": int(len(df))}, v.to_dict()
+    _add_to_log(state, {**of, **said, "drift": {k: said["drift"][k] for k in ("z", "metric")}}, a.rules)
     print(v)
     if g.schema and len(df) and not any(c in g.schema for c in df.columns):
         print("batchgate: none of the columns of history are in this batch; if it is a CSV file, is its separator "
               "right? (--sep)", file=sys.stderr)
     r = {"batchgate": __version__,
-         "checked": {"batch": "sql" if a.sql else os.path.basename(a.file), "rules": os.path.basename(a.rules),
-                     "day": None if day is None else str(day.date()), "rows": int(len(df))}}
-    r.update(v.to_dict())
+         "checked": {"batch": _batch_name(a), "rules": os.path.basename(a.rules), **of}}
+    r.update(said)
     write_reports(state["reports"], r)
     if bad_rows:
         try:

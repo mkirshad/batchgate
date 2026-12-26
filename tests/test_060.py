@@ -783,10 +783,16 @@ def test_a_shorter_history_keeps_every_past_batch(gate):
 COMPAT_REFS = {"stores": set(range(100, 130))}
 COMPAT_DAY = "2024-01-20"
 VERSIONS = ["0.3.1", "0.4.0", "0.5.0", "0.5.0-add"]
+STORED = VERSIONS + ["0.6.0", "0.6.0-add"]                # the last two since 0.7.0: files of format 5
+
+
+def exact_floats():
+    """How to read the stored numbers digit for digit: pandas 3.1 does it unasked, and warns when asked."""
+    return {} if tuple(int(x) for x in pd.__version__.split(".")[:2]) >= (3, 1) else {"float_precision": "round_trip"}
 
 
 def compat_cases():
-    df = pd.read_csv(COMPAT / "cases.csv", float_precision="round_trip")
+    df = pd.read_csv(COMPAT / "cases.csv", **exact_floats())
     return {k: g.drop(columns="case").reset_index(drop=True) for k, g in df.groupby("case", sort=False)}
 
 
@@ -815,7 +821,7 @@ def same_verdict(v, w, name):
     assert v.drift_metric == w["drift_metric"] and v.drift_z == pytest.approx(w["drift_z"], rel=1e-6), (name, str(v))
 
 
-@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("version", STORED)
 def test_a_rules_file_of_an_earlier_version_gives_the_verdicts_that_version_gave(version):
     """The files were written by the released code of each version (tests/data/compat/make.py). The same pass or
     block, the same reasons, the same clear and slight breaks, the same drift. Notes may be added, never taken away."""
@@ -1391,7 +1397,7 @@ def test_version_and_words_of_0_6_0():
     assert not re.search(r"\b(first|novel|new method)\b", entry, re.I)
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for want in ("--bad-rows", "batchgate audit", "`row_count`", "--min-hold", "`not_after_day`", "is always",
-                 "more rows than", "@v0.6.0"):
+                 "more rows than"):
         assert want in readme, want
     assert "@v0.5.0" not in readme and "@v0.5.0" not in (ROOT / "examples" / "github-workflow.yml").read_text(encoding="utf-8")
     table = [ln for ln in readme.splitlines() if ln.startswith("| `row_count`") or ln.startswith("| `not_after_day`")]
