@@ -22,7 +22,9 @@ STORES = list(range(100, 130))
 REFS = {"stores": set(STORES)}
 DAY = "2024-01-20"
 EXPERIMENTAL = ["presence", "unit_signature", "product", "non_negative"]
-ADDED = {"0.5.0": EXPERIMENTAL, "0.6.0": EXPERIMENTAL + ["row_count", "not_after_day"]}      # what "-add" switches on
+ADDED = {"0.5.0": EXPERIMENTAL, "0.6.0": EXPERIMENTAL + ["row_count", "not_after_day"],      # what "-add" switches on
+         "0.7.0": EXPERIMENTAL + ["row_count", "not_after_day"]}
+PRESENCE = ("0.7.0",)        # these also get "-presence": presence alone added, which the default of 0.8.0 equals
 
 
 def lines(day, seed, n=300):
@@ -99,6 +101,7 @@ def main(version, what=""):
     from batchgate import Gate
     assert getattr(batchgate, "__version__", version) == version, batchgate.__version__
     todo = [("", [])] + ([("-add", ADDED[version])] if version in ADDED else [])
+    todo += [("-presence", ["presence"])] if version in PRESENCE else []
     for tag, add in todo:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")

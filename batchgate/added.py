@@ -1,9 +1,16 @@
-"""Checks beside the learned rules. Two are on by default; three are experimental and switched on by name.
+"""Checks beside the learned rules. Three are on by default; three are experimental and switched on by name.
 
 On by default (leave one out with Gate.fit(..., skip=["resend_hash"])):
 
   completeness_all  the drift log also watches completeness of every column it did not watch before (text, dates,
                     keys), so a wide text column cannot be emptied unseen
+  presence          each code value present in every usual past batch, with at least MIN_ROWS rows in most of them,
+                    keeps a share of rows near its past minimum: below a third of it is a clear break; below the
+                    minimum itself is only a note (never blocks: on real data a value just under its minimum is
+                    ordinary), and at most MAX_NOTES notes are listed. In a batch so small that the value is due
+                    under MIN_DUE rows at its usual share, its rows are few by chance, and the fall is a note too. A
+                    rules file of 0.7.0 that holds presence also holds the list of absent_values under this name, and
+                    keeps both lines and its verdicts (it holds no usual shares, so no batch is too small for it)
   resend_hash       today's rows, dates left out, already seen in the previous batch or in one past batch: a clear
                     break above a limit set from history. Pass the batch accepted before this one as
                     Gate.check(..., previous=...) to catch yesterday's file delivered again. A whole number hashes
@@ -11,15 +18,14 @@ On by default (leave one out with Gate.fit(..., skip=["resend_hash"])):
                     soon as a cell is empty); rules files from 0.3 keep the hashing they were written with. Row hashes
                     are kept for the last KEEP past batches only
 
-Experimental (off by default; Gate.fit(..., add=["presence"])). presence and unit_signature helped on the datasets
-they were built on; none has a result on unseen data yet:
+Experimental (off by default; Gate.fit(..., add=["absent_values"])). unit_signature helped on the datasets it was
+built on; it and row_count have no result on unseen data yet:
 
-  presence          each code value present in every usual past batch, with at least MIN_ROWS rows in most of them,
-                    keeps a share of rows near its past minimum: below a third of it is a clear break; below the
-                    minimum itself is only a note (never blocks: on real data a value just under its minimum is
-                    ordinary), and at most MAX_NOTES notes are listed.
-                    Plus the share of always-present values absent today, against a limit found by leaving out each
-                    past batch in turn (clearly above it is a clear break, a little above it a note)
+  absent_values     the share of always-present code values absent today, against a limit found by leaving out each
+                    past batch in turn (clearly above it is a clear break, a little above it a note). It also holds
+                    the values too thin for presence, and that is its fault: on made-up data with values that have
+                    only a few rows a day it blocked clean batches (up to 7 of 100), because a value present in every
+                    past batch by luck then misses a day by luck. On five real data sets it added no false block
   unit_signature    a number column, or one group of it, whose deciles q10..q90 all moved by one common factor close
                     to a unit-conversion constant (never seen for that column or group in history): a clear break
                     naming the constant. "Close" is the larger of 3% and the column's (or group's) own largest decile
@@ -29,8 +35,9 @@ they were built on; none has a result on unseen data yet:
                     has fewer than MIN_WEEKDAY, or no day is given): far from the middle count is a clear break, just
                     outside what history saw a note
 
-Prior work these build on is credited in the README. presence and unit_signature learn from the usual batches only
-(SMALL_BATCH) and a value or group needs to qualify in most of them (MOST), so one odd batch does not blind them.
+Prior work these build on is credited in the README. presence, absent_values and unit_signature learn from the usual
+batches only (SMALL_BATCH); a value (presence) or group needs enough rows in most of them only (MOST), so one odd batch
+does not blind them.
 unit_signature's tolerance is the largest wobble in the usual batches: the 95th percentile was tried and gave false
 alarms on seasonal change.
 """
@@ -41,11 +48,12 @@ import pandas as pd
 
 from . import rules as R
 
-NAMES = ("completeness_all", "presence", "unit_signature", "resend_hash", "row_count")
-DEFAULT = ("completeness_all", "resend_hash")      # on unless skipped
-EXPERIMENTAL = ("presence", "unit_signature", "row_count")     # on only when asked for
+DEFAULT = ("completeness_all", "presence", "resend_hash")           # on unless skipped
+EXPERIMENTAL = ("absent_values", "unit_signature", "row_count")     # on only when asked for
+NAMES = DEFAULT + EXPERIMENTAL
 
-MIN_ROWS = 20          # presence: a value is watched only if it had at least this many rows in every past batch
+MIN_ROWS = 20          # presence: a value is watched only if it had at least this many rows in most past batches
+MIN_DUE = 20           # presence: a fall blocks only in a batch where the value is due this many rows at its usual share
 QS = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
 CONSTANTS = [10, 100, 1000, 2.54, 0.3048, 1.609344, 0.453592, 3.78541, 0.264172, 3.6, 60, 3600]
 FACTORS = sorted(set(CONSTANTS + [1.0 / c for c in CONSTANTS]))
@@ -55,9 +63,10 @@ MIN_GROUP_ROWS = 30    # unit_signature: a group's deciles are compared only wit
 MAX_GROUP_VALUES = 300 # unit_signature: group columns are code columns with 2 to this many values
 SAMPLE = 1000          # resend_hash: row hashes kept per past batch
 KEEP = 90              # resend_hash: hashes are kept for this many past batches, the last ones
-SMALL_BATCH = 0.25     # presence, unit_signature: past batches under this share of the median size are not learned from
+SMALL_BATCH = 0.25     # presence, absent_values, unit_signature: past batches under this share of the median size are not learned from
 MOST = 0.95            # presence, unit_signature: "most" of the usual batches
 MAX_NOTES = 3          # presence: notes listed per batch; the rest are counted in one line
+TOO_FEW = "; too few rows today to block"
 MIN_WEEKDAY = 4        # row_count: a weekday is judged against its own past only with at least this many batches
 MIN_STRETCH = 1.5      # row_count: a count within this many times the middle count is never far from it
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
@@ -80,46 +89,64 @@ def _key(v):
     return R.norm_key(v)
 
 
+def _value_counts(s):
+    """{key: rows} of a column. Two spellings of one value (N and "N ", 7 and "7") are counted together."""
+    out = {}
+    for k, cnt in s.value_counts(dropna=True).items():
+        k = _key(k)
+        out[k] = out.get(k, 0) + int(cnt)
+    return out
+
+
 def _clear(r, h):
     return r > max(3 * h, h + 0.01)
 
 
-# ---------------------------------------------------------------- presence
-def fit_presence(hist, codecols):
+# ---------------------------------------------------------------- presence, absent_values
+def fit_values(hist, codecols):
+    """-> (what presence holds, what absent_values holds). presence keeps the three keys 0.7.0 wrote, so that 0.7.0
+    reads the file; it held the list of absent_values too, which stays empty here. usual: each watched value's
+    middle share of rows in the past batches, which says how many rows it is due in a batch of any size."""
     hist = usual(hist)
     nb = len(hist)
     counts = {}                                       # (col, key) -> list of (count, rows) per batch
     for i, (_, df) in enumerate(hist):
         n = len(df)
         for c in codecols:
-            for k, cnt in df[c].value_counts(dropna=True).items():
-                counts.setdefault((c, _key(k)), [None] * nb)[i] = (int(cnt), n)
-    watch, always, loo = [], [], np.zeros(nb)
+            for k, cnt in _value_counts(df[c]).items():
+                counts.setdefault((c, k), [None] * nb)[i] = (cnt, n)
+    watch, usual_share, always, loo = [], [], [], np.zeros(nb)
     for (c, k), per in counts.items():
         missing = [i for i, x in enumerate(per) if x is None]
         if not missing:
             always.append([c, k])
             if sorted(x[0] for x in per)[int((1 - MOST) * nb)] >= MIN_ROWS:   # MIN_ROWS rows in most batches
                 watch.append([c, k, min(x[0] / x[1] for x in per)])
+                usual_share.append([c, k, float(np.median([x[0] / x[1] for x in per]))])
         elif len(missing) == 1:
             loo[missing[0]] += 1                      # present in every other past batch, absent from this one
     h = float(loo.max() / max(len(always), 1)) if nb else 0.0
-    return dict(watch=watch, always=always, absent_hist=h)
+    return dict(watch=watch, always=[], absent_hist=0.0, usual=usual_share), dict(always=always, absent_hist=h)
 
 
 def check_presence(st, df):
+    """The floor of each watched value; then the always-present values absent, when the list holds any (a rules file
+    of 0.7.0, or absent_values)."""
     out, notes, n = [], [], max(len(df), 1)
     cols = {c for c, _, _ in st["watch"]} | {c for c, _ in st["always"]}
-    vc = {c: {_key(k): int(v) for k, v in df[c].value_counts(dropna=True).items()} for c in cols if c in df.columns}
+    vc = {c: _value_counts(df[c]) for c in cols if c in df.columns}
+    due = {(c, k): u * n for c, k, u in st.get("usual", ())}       # rows due today; a rules file of 0.7.0 has none
     for c, k, lo in st["watch"]:
         if c not in vc:
             continue
         share = vc[c].get(k, 0) / n
         lv = "clear" if share < lo / 3 else ("note" if share < lo else None)
+        small = lv == "clear" and due.get((c, k), MIN_DUE) < MIN_DUE      # so few rows are due that few is chance
         if lv:
+            lv = "note" if small else lv
             (out if lv == "clear" else notes).append(
-                ("%s=%s keeps at least %.2f%% of rows (today %.2f%%)" % (c, k, 100 * lo, 100 * share),
-                 share, lo, lv, "floor"))
+                ("%s=%s keeps at least %.2f%% of rows (today %.2f%%%s)" % (
+                    c, k, 100 * lo, 100 * share, TOO_FEW if small else ""), share, lo, lv, "floor"))
     notes.sort(key=lambda t: t[1] / t[2])             # the largest fall first
     out += notes[:MAX_NOTES]
     if len(notes) > MAX_NOTES:
@@ -135,6 +162,10 @@ def check_presence(st, df):
             out.append(("always-present values absent: %d of %d (%s)" % (len(absent), len(st["always"]), names),
                         r, st["absent_hist"], lv, "rate"))
     return out
+
+
+def check_absent_values(st, df):
+    return check_presence(dict(st, watch=[]), df)
 
 
 # ---------------------------------------------------------------- unit_signature

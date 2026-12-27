@@ -159,6 +159,8 @@ def _breaks(idn, df, on, day, refs):
     """For the rows a rule applies to (at least one): which of them break it."""
     t, a = idn["type"], idn.get("a")
     if t == "no_duplicate_rows":
+        if not len(df.columns):                           # rows of nothing repeat nothing; pandas 3.0 gives no answer
+            return np.zeros(len(df), dtype=bool)
         return _bool(df.duplicated())                     # the later copies
     s = df[a][on]
     if t == "sum":

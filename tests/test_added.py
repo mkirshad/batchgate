@@ -28,7 +28,7 @@ def whist():
 
 @pytest.fixture(scope="module")
 def base():
-    return Gate.fit(whist(), refs=REFS, skip=["completeness_all", "resend_hash"])     # rules and drift log only
+    return Gate.fit(whist(), refs=REFS, skip=["completeness_all", "presence", "resend_hash"])     # rules and drift log only
 
 
 @pytest.fixture(scope="module")
@@ -45,10 +45,11 @@ def sources(v):
     return {b.source for b in v.breaks}
 
 
-def test_default_has_the_two_proven_checks_and_they_can_be_skipped(base, default):
-    assert sorted(default.added) == ["completeness_all", "resend_hash"] and default.to_dict()["format"] == 5
+def test_default_has_the_proven_checks_and_they_can_be_skipped(base, default):
+    # two checks until 0.7.0; presence is the third since 0.8.0
+    assert sorted(default.added) == ["completeness_all", "presence", "resend_hash"] and default.to_dict()["format"] == 5
     assert base.added == {} and "added" not in base.to_dict() and base.to_dict()["format"] == 5    # 3 and 2 until 0.6.0
-    one = Gate.fit(whist(), refs=REFS, skip=["resend_hash", "order"])
+    one = Gate.fit(whist(), refs=REFS, skip=["resend_hash", "presence", "order"])
     assert sorted(one.added) == ["completeness_all"] and not [r for r in one.rules if r["type"] == "order"]
 
 

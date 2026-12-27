@@ -188,7 +188,7 @@ def test_one_check_is_one_line_also_when_a_report_fails_after_the_verdict(files,
     capsys.readouterr()
     assert code == 2                                               # as 0.6.0: the log does not change it
     (e,) = lines(log)
-    assert e["verdict"] == "block"
+    assert e["verdict"] == "error" and e["reached"] == "block"     # since 0.8.0 the line agrees with the exit code
 
 
 def test_the_time_of_a_check_is_in_utc():
@@ -587,7 +587,7 @@ def test_the_note_keeps_its_place_among_the_other_notes_about_the_batch(remarks)
     said = [b.rule for b in notes(remarks.check(d, "2024-08-01", REFS), "batch")]
     assert [x.split(":")[0].split(" (")[0] for x in said] == [               # a note with a rate comes first
         "infinite values in net", "columns not in history", "columns of history not in the batch",
-        "more rows than any past batch", "the rules are 184 days old"], said
+        "resend_hash did not run", "more rows than any past batch", "the rules are 184 days old"], said      # 0.8.0: one more
 
 
 def test_a_rules_file_of_0_3_1_gives_the_note_too():
@@ -700,8 +700,12 @@ def test_version_and_changelog():
 
 
 def test_the_readme_gives_the_test_on_unseen_data_with_the_citys_words():
-    """The numbers of the one run of 0.7.0 stay in the README, good and bad, with the disclaimer the City asks for."""
-    readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").replace("\n> ", " ").split())
+    """The numbers of the one run of 0.7.0 stay, good and bad, with the disclaimer the City asks for. Since 0.8.0
+    they are in docs/results.md; the README keeps the main ones, and both pages carry the City's words."""
+    readme, results = (" ".join((ROOT / name).read_text(encoding="utf-8").replace("\n> ", " ").split())
+                       for name in ("README.md", "docs/results.md"))
+    for words in ("2 of 91 clean days (2.2%)", "558 of 720", "77.5%", "30 of 30", "The City of Chicago makes no claims"):
+        assert words in readme, words
     for words in ("2 of 91 (2.2%)", "558 of 720 (77.5%)", "693 (67.9%)", "765 (75.0%)", "30 of 30 / 1 of 30",
                   "68 of 90 / 33 of 90", "9 of 30 / 9 of 30", "0 of 61 and 0 of 61", "371 of 480 and 371 of 480",
                   "534 of 696", "660 of 986", "This is one data set.",
@@ -710,8 +714,8 @@ def test_the_readme_gives_the_test_on_unseen_data_with_the_citys_words():
                   "claims as to the content, accuracy, timeliness, or completeness of any of the data provided at this "
                   "site. The data provided at this site is subject to change at any time. It is understood that the "
                   "data provided at this site is being used at one’s own risk."):
-        assert words in readme, words
-    assert "has a result on unseen data yet" not in readme
+        assert words in results, words
+    assert "has a result on unseen data yet" not in readme and "has a result on unseen data yet" not in results
     entry = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split("## 0.7.0")[1].split("## 0.6.0")[0]
     assert "558 of the 720" in entry and "stay experimental" in entry
     assert not re.search(r"\b(first|novel|new method)\b", entry, re.I)

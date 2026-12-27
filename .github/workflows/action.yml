@@ -28,6 +28,7 @@ jobs:
           day: "2024-03-31"
           refs: stores=demo/stores.csv:store_id
           report: demo/good-report.json
+          log: demo/verdicts.jsonl
 
       - name: A bad batch is blocked
         id: bad
@@ -39,6 +40,7 @@ jobs:
           day: "2024-03-31"
           refs: stores=demo/stores.csv:store_id
           report: demo/bad-report.json
+          log: demo/verdicts.jsonl
 
       - name: The verdicts are as expected
         env:
@@ -49,3 +51,4 @@ jobs:
           test "$BAD_OUTCOME" = failure
           python -c "import json; r = json.load(open('demo/bad-report.json')); assert r['verdict'] == 'block', r"
           test -s demo/good-report.md && test -s demo/bad-report.md
+          python -c "import json; v = [json.loads(x)['verdict'] for x in open('demo/verdicts.jsonl')]; assert v == ['pass', 'block'], v"

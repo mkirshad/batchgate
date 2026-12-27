@@ -3,10 +3,10 @@
   batchgate fit   past1.csv past2.csv ... -o rules.json [--ref NAME=table.csv:COLUMN ...]
   batchgate fit   "past/*.csv" -o rules.json            (the pattern is expanded here, also on Windows)
   batchgate fit   all_history.parquet --split-by DATE_COLUMN -o rules.json [--skip order] [--numeric qty,units]
-                  [--add presence,unit_signature,row_count,product,non_negative,not_after_day] [--min-hold 0.8]
+                  [--add absent_values,unit_signature,row_count,product,non_negative,not_after_day] [--min-hold 0.8]
   batchgate fit   --sql "select ..." --db-env DB_URL --split-by DATE_COLUMN -o rules.json
-  batchgate show  rules.json
-  batchgate drop  rules.json 4 7
+  batchgate show  rules.json [--values]
+  batchgate drop  rules.json 4 7 [--value COLUMN=VALUE ...]
   batchgate check new.csv -r rules.json [--ref NAME=table.csv:COLUMN ...] [--day 2024-04-01] [--rules-only]
                   [--previous yesterday.csv] [--report out.json] [--report out.md] [--bad-rows out.csv]
                   [--log verdicts.jsonl]
@@ -24,8 +24,11 @@ pipeline can tell a blocked batch from a check that failed to run. --report writ
 rows of the batch.
 
 --log adds one line per check to a .jsonl file: the time, the batch's file name and the verdict, also when the check
-could not run. `log` shows such a file: the last checks, and on how many checks each rule was broken or noted. The log
-changes no verdict.
+could not run. When a report could not be written the line is an error too, and says which verdict was reached. `log`
+shows such a file: the last checks, and on how many checks each rule was broken or noted. The log changes no verdict.
+
+`show` lists the rules, numbered, and says how many values the presence check holds; --values lists them. `drop` takes
+rules away by their number, and with --value lets one value go (a store that closed); it does all it is asked or nothing.
 
 `audit` (experimental) says which rules break on clean later batches, so that a rule that was only true for a season
 can be dropped. It changes nothing.
@@ -54,10 +57,11 @@ import pandas as pd
 
 from . import added as A
 from . import rules as R
-from .gate import BAD_ROWS, Gate, _bare, as_day, check_row_names, readable_fitted
+from .gate import BAD_ROWS, Gate, _bare, _count, _of_values, as_day, check_row_names, read_days, readable_fitted
 
 ISSUES = "https://github.com/mkirshad/batchgate/issues"
 ENDINGS = (".json", ".md")
+NO_REPORT = "the report could not be written: %s"
 LISTED = 10                                             # checks that `log` lists unless told otherwise
 WORDS = {"pass": "PASS", "block": "BLOCK", "error": "ERROR"}      # the verdicts a log line may hold
 LEVELS = ("note", "slight", "clear")                    # of a break, the least first
@@ -251,6 +255,8 @@ def markdown(r):
             rate, tol = "%.2f%%" % (100 * b["rate"]), ("at least %.2f%%" if b["floor"] else "at most %.2f%%") % (100 * b["tolerance"])
             if _bare(b["source"], b["rate"], b["rows"]):
                 rate = tol = ""
+            elif _of_values(b["source"], b["floor"]):
+                rate += " of values"
             lines.append("| %s | %s | %s | %s | %s |" % (b["level"], b["rule"].replace("|", "\\|"), rate, tol, b["source"]))
         lines.append("")
     if r["drift"]["metric"]:
@@ -344,7 +350,9 @@ def _error_reports(state, text):
         try:
             write_reports(state["reports"], {"batchgate": __version__, "verdict": "error", "block": None, "error": text})
         except Exception as e:                           # the report itself could not be written: say so, go on
-            print("batchgate: the report could not be written: %s" % e, file=sys.stderr)
+            said = NO_REPORT % e
+            if said != text:                             # else it was said already
+                print("batchgate: %s" % said, file=sys.stderr)
 
 
 # ---------------------------------------------------------------- the verdict log
@@ -459,6 +467,14 @@ def _add_to_log(state, said, rules=None):
         print("batchgate: the log could not be written: %s" % _one_line(e), file=sys.stderr)
 
 
+def _log_error(state, text):
+    """The line of a check that could not run, or that reached a verdict and could not report it."""
+    said = {"day": state.get("day"), "verdict": "error", "block": None, "error": text}
+    if "reached" in state:
+        said["reached"] = state["reached"]
+    _add_to_log(state, said)
+
+
 def _is_check(e):
     """Whether a line of a log can be shown: another tool may have written to the file."""
     if not isinstance(e, dict) or e.get("verdict") not in tuple(WORDS):
@@ -568,13 +584,18 @@ def _show_warning(message, category, filename, lineno, file=None, line=None):
 def main(argv=None):
     """Run the command line. Returns the exit code: 0 pass or done, 1 batch blocked, 2 could not do the work."""
     state = {}
+    for stream in (sys.stdout, sys.stderr):              # a value the terminal's encoding cannot show is escaped,
+        try:                                             # not an error that costs the verdict (cp1252 on Windows)
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):    # not a text stream of ours to change
+            pass
     with warnings.catch_warnings():
         warnings.showwarning = _show_warning
         try:
             return _run(argv, state)
         except (ValueError, OSError) as e:               # a wrong option, too little history, a file not found
             print("batchgate: %s" % e, file=sys.stderr)
-            _add_to_log(state, {"verdict": "error", "block": None, "error": str(e)})
+            _log_error(state, str(e))
             _error_reports(state, str(e))
             return 2
         except Exception as e:                           # not expected: show it and say where to report it
@@ -583,7 +604,7 @@ def main(argv=None):
                   "with the lines above and the output of `batchgate info` (it shows versions and counts only, "
                   "no column names or values)." % ISSUES, file=sys.stderr)
             text = "%s: %s" % (type(e).__name__, e)
-            _add_to_log(state, {"verdict": "error", "block": None, "error": text})
+            _log_error(state, text)
             _error_reports(state, text)
             return 2
 
@@ -633,11 +654,14 @@ def _parser():
     c.add_argument("--previous-sql", help="read the batch accepted before this one with this query")
     c.add_argument("--db-env", help="environment variable holding the database connection string")
     _csv_options(c)
-    s = sub.add_parser("show", help="list the rules in a rules file, numbered")
+    s = sub.add_parser("show", help="list the rules in a rules file, numbered, and what the presence check holds")
     s.add_argument("rules")
-    d = sub.add_parser("drop", help="remove rules from a rules file by their number in `show`")
+    s.add_argument("--values", action="store_true", help="list each value that presence (and absent_values) holds")
+    d = sub.add_parser("drop", help="remove rules from a rules file by their number in `show`, or let a value go")
     d.add_argument("rules")
-    d.add_argument("numbers", nargs="+", type=int)
+    d.add_argument("numbers", nargs="*", type=int)
+    d.add_argument("--value", action="append", metavar="COLUMN=VALUE",
+                   help="a value that presence (and absent_values) should no longer hold (may be repeated)")
     v = sub.add_parser("log", help="show a file written by check --log: the last checks, and how often each rule broke")
     v.add_argument("file")
     v.add_argument("--last", type=int, metavar="N", help="look at the last N checks only, and list them all")
@@ -664,15 +688,60 @@ def _run(argv, state):
     if a.cmd == "audit":
         return _audit(a)
     if a.cmd == "show":
-        print("\n".join(Gate.load(a.rules).describe()))
+        g = Gate.load(a.rules)
+        print("\n".join(g.describe() + _held_lines(g, a)))
         return 0
     if a.cmd == "drop":
-        g = Gate.load(a.rules)
-        for text in g.drop(*a.numbers):
-            print("dropped:", text)
-        g.save(a.rules)
-        return 0
+        return _drop(a)
     return _check(a, state)
+
+
+def _held(g):
+    """{check: [(column, value), ...]} for presence and absent_values. A rules file of 0.7.0 keeps the list of
+    absent_values under presence."""
+    p, out = g.added.get("presence"), {}
+    if p is not None:
+        out["presence"] = [(c, k) for c, k, _ in p["watch"]]
+    always = g.added["absent_values"]["always"] if "absent_values" in g.added else p["always"] if p else []
+    if always or "absent_values" in g.added:
+        out["absent_values"] = [(c, k) for c, k in always]
+    return out
+
+
+def _in_order(k):
+    """Sorts values: numbers by size, then texts."""
+    return (0, float(k), k) if re.fullmatch(r"-?[0-9]+(\.[0-9]+)?", k) else (1, 0.0, k)
+
+
+def _held_lines(g, a):
+    """What `show` says of the values that presence and absent_values hold."""
+    held, lines = _held(g), []
+    said = {"presence": "kept near their past share of rows", "absent_values": "present in every past batch"}
+    for check, pairs in held.items():
+        lines.append("%s: %s %s%s" % (check, _count(len(pairs), "value"), said[check],
+                                      "" if a.values else " (--values lists them)"))
+        if a.values:
+            for column in dict.fromkeys(c for c, _ in pairs):
+                lines.append("  %s: %s" % (column, ", ".join(sorted((k for c, k in pairs if c == column), key=_in_order))))
+    if a.values:
+        lines.append("to let a value go: batchgate drop %s --value COLUMN=VALUE" % a.rules if held else
+                     "no values are held: the rules file has no presence check")
+    return lines
+
+
+def _drop(a):
+    """Rules by number and values by name: all of them, or none and the file stays as it is."""
+    if not a.numbers and not a.value:
+        raise ValueError("say what to drop: the number of a rule, or --value COLUMN=VALUE")
+    pairs = [x.partition("=") for x in a.value or []]
+    if not all(eq for _, eq, _ in pairs):
+        raise ValueError("--value must look like COLUMN=VALUE")
+    g = Gate.load(a.rules)
+    gone = g.drop(*a.numbers) + [g.drop_value(column, value) for column, _, value in pairs]
+    g.save(a.rules)
+    for text in gone:
+        print("dropped:", text)
+    return 0
 
 
 def _read_history(a):
@@ -694,8 +763,12 @@ def _read_history(a):
     df = pd.concat(frames, ignore_index=True)
     if a.split_by not in df.columns:
         raise ValueError("--split-by: the history has no column %s" % a.split_by)
-    df[a.split_by] = pd.to_datetime(df[a.split_by])
-    return [(d, g.reset_index(drop=True)) for d, g in df.groupby(df[a.split_by].dt.normalize())]
+    days = read_days(df[a.split_by])
+    # audit keeps whole-number days (20240401) as a nightly file brings them: the check reads them as the rules hold
+    # the column, as dates or as numbers
+    if not (a.cmd == "audit" and pd.api.types.is_numeric_dtype(df[a.split_by])):
+        df[a.split_by] = days
+    return [(d, g.reset_index(drop=True)) for d, g in df.groupby(days.dt.normalize())]
 
 
 def _fit(a):
@@ -746,8 +819,27 @@ def _batches(n):
     return "%d batch%s" % (n, "" if n == 1 else "es")
 
 
+def _day_text(text):
+    """--day as 2024-02-01 for the line of a check that could not run; None when it was not given or is no day."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")              # it is read again, and then warned about, by the check
+            return str(as_day(text).date()) if text else None
+    except Exception:
+        return None
+
+
+def _write_verdict(paths, r):
+    """The reports of a verdict. One that cannot be written stops the check, which then says so."""
+    try:
+        write_reports(paths, r)
+    except (OSError, ValueError) as e:                   # ValueError: text that UTF-8 cannot hold
+        raise OSError(NO_REPORT % e) from e
+
+
 def _check(a, state):
     from . import __version__
+    state["day"] = _day_text(a.day)
     log = _log_path(a)                           # refused before the batch is read, and before a report is written
     state["log"] = None if log is None else (log, _batch_name(a), os.path.basename(a.rules))
     state["reports"] = _report_paths(a)
@@ -775,8 +867,8 @@ def _check(a, state):
     else:
         previous = None
     v = g.check(df, day, refs, previous=previous)
+    state["reached"] = "block" if v.block else "pass"
     of, said = {"day": None if day is None else str(day.date()), "rows": int(len(df))}, v.to_dict()
-    _add_to_log(state, {**of, **said, "drift": {k: said["drift"][k] for k in ("z", "metric")}}, a.rules)
     print(v)
     if g.schema and len(df) and not any(c in g.schema for c in df.columns):
         print("batchgate: none of the columns of history are in this batch; if it is a CSV file, is its separator "
@@ -784,7 +876,8 @@ def _check(a, state):
     r = {"batchgate": __version__,
          "checked": {"batch": _batch_name(a), "rules": os.path.basename(a.rules), **of}}
     r.update(said)
-    write_reports(state["reports"], r)
+    _write_verdict(state["reports"], r)
+    _add_to_log(state, {**of, **said, "drift": {k: said["drift"][k] for k in ("z", "metric")}}, a.rules)
     if bad_rows:
         try:
             print(write_bad_rows(bad_rows, g.bad_rows(df, day, refs, max_rows=None)))

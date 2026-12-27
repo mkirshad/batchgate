@@ -9,9 +9,9 @@ Decision (thresholds fixed in advance, never tuned on the batches being checked)
   pass   otherwise; unusual drift alone is reported, not blocked
 
 Checks beside the rules (see batchgate.added) add their own breaks, which count like any rule break, and
-completeness_all adds metrics to the drift log. completeness_all and resend_hash are on by default; presence,
-unit_signature and row_count are experimental and on only when asked for. Each break says which check raised it
-(Break.source).
+completeness_all adds metrics to the drift log. completeness_all, presence and resend_hash are on by default;
+absent_values, unit_signature and row_count are experimental and on only when asked for. Each break says which check
+raised it (Break.source).
 
 Three kinds of rule are experimental and learned only when asked for with add=: product (amount = qty x price),
 non_negative (price never negative) and not_after_day (no date after the batch's day). See batchgate.rules.
@@ -19,8 +19,8 @@ non_negative (price never negative) and not_after_day (no date after the batch's
 Notes (level "note") are reported and never block: a rule broken a little above its history but under the limit of a
 slight break, values a little under their past share (presence), a never-negative rule inside one group, a row count
 just outside history (row_count), and about the batch itself (source "batch"): columns history did not have, columns
-of history the batch lacks (those no broken rule already names), infinite values, more rows than any past batch, rules
-that are old.
+of history the batch lacks (those no broken rule already names), resend_hash that did not run because the batch lacks a
+column it reads, infinite values, more rows than any past batch, rules that are old.
 
 Gate.bad_rows lists the rows that broke a rule; Gate.audit says which rules break on clean later batches.
 
@@ -50,8 +50,6 @@ FEW = 10                                            # fewer past batches than th
 MAX_SMALL = 5                                       # small breaks listed per batch; the rest are counted in one note
 OLD_AFTER = 90                                      # days after which a note says to fit again
 BAD_ROWS = 10000                                    # rows listed by bad_rows unless told otherwise
-YEAR = "((?!0000)[0-9]{4}|[0-9]{2})"
-QUARTER = re.compile(YEAR + "-?Q([1-4])|([1-4])Q-?" + YEAR, re.IGNORECASE)      # 2014Q2, 2Q2014
 ROW, RULES = "batchgate_row", "batchgate_rules"     # the columns bad_rows puts in front
 LIST_OF = ("history must be a list of DataFrames or of (day, DataFrame) pairs, one per past batch, oldest first")
 
@@ -92,8 +90,9 @@ class Verdict:
             elif _bare(b.source, b.rate, b.rows):
                 lines.append("  %-6s %s" % (b.level, b.rule))
             else:
-                lines.append("  %-6s %s  (%.2f%% of rows, history at most %.2f%%)%s" % (
-                    b.level, b.rule, 100 * b.rate, 100 * b.tolerance, "" if b.source == "rule" else "  [%s]" % b.source))
+                lines.append("  %-6s %s  (%.2f%% of %s, history at most %.2f%%)%s" % (
+                    b.level, b.rule, 100 * b.rate, "values" if _of_values(b.source, b.floor) else "rows",
+                    100 * b.tolerance, "" if b.source == "rule" else "  [%s]" % b.source))
         if self.drift_metric:                            # an empty batch has no drift score
             lines.append("  drift: largest z %.1f on %s" % (self.drift_z, self.drift_metric))
         return "\n".join(lines)
@@ -124,6 +123,12 @@ def _bare(source, rate, rows):
     return source in ("rule", "batch") and rate == 0 and rows is None
 
 
+def _of_values(source, floor):
+    """A break whose rate is a share of the always-present values, not of the rows (said by presence with a rules file
+    of 0.7.0)."""
+    return source in ("presence", "absent_values") and not floor
+
+
 def _cls(s):
     """What a column holds: time, bool, number, text or other."""
     if pd.api.types.is_datetime64_any_dtype(s):
@@ -135,24 +140,126 @@ def _cls(s):
     return "text" if R.is_text(s) else "other"
 
 
-def _quarter_start(text):
-    """2014Q2 -> 2014-04-01, any other text as it is. Later versions of pandas will not read a quarter as a date."""
-    m = QUARTER.fullmatch(text)
-    if not m:
-        return text
-    year, quarter = m.group(1) or m.group(4), int(m.group(2) or m.group(3))
-    return "%s-%02d-01" % (year if len(year) == 4 else "20" + year, 3 * quarter - 2)
+def _quarter_parts(t):
+    """-> (year, quarter) as numbers, or None when the text has none of the shapes of a quarter. ValueError when a part
+    is not a number."""
+    n, q = len(t), t.find("Q", 1, 6)
+    if not 4 <= n <= 7 or q < 0:
+        return None
+    if q == 1:                                           # 2Q14, 2Q-14, 2Q2014, 2Q-2014
+        short, dash = n < 6, t[2] == "-"
+    else:                                                # 14Q2, 14-Q2, 2014Q2, 2014-Q2
+        short, dash = q < 4, t[q - 1] == "-"
+    if n != (4 if short else 6) + (n % 2 and dash):      # one character more only for the dash beside the Q
+        return None
+    digits = 2 if short else 4
+    year, quarter = (t[-digits:], t[0]) if q == 1 else (t[:digits], t[-1])
+    return int(year) + (2000 if short else 0), int(quarter)
+
+
+def quarter_day(text):
+    """The day a quarter begins (2014Q2 -> 1 April 2014), None for a text that is no quarter. Every text that pandas
+    reads as a quarter is read here, to the same day: later versions of pandas will not read them."""
+    if not text.isascii():                               # int() reads digits of any script, pandas does not
+        return None
+    try:
+        parts = _quarter_parts(text.upper())
+    except ValueError:
+        return None
+    if parts is None or not datetime.MINYEAR <= parts[0] <= datetime.MAXYEAR:
+        return None
+    year, quarter = parts
+    if not 1 <= quarter <= 4:
+        raise ValueError("not a day: %r (a quarter is 1 to 4)" % text)
+    return pd.Timestamp("%04d-%02d-01" % (year, 3 * quarter - 2))
+
+
+def _number_day(d):
+    """20240401 -> 1 April 2024. None for anything but a whole number of 8 digits that is a date pandas can hold."""
+    if isinstance(d, bool) or not isinstance(d, (int, float, np.integer, np.floating)):
+        return None
+    if not 10000101 <= d <= 99991231 or d != int(d):
+        return None
+    d = int(d)
+    try:
+        return pd.Timestamp(datetime.date(d // 10000, d // 100 % 100, d % 100))
+    except ValueError:                                   # no such date, or out of what pandas can hold
+        return None
 
 
 def as_day(d):
     """A batch's day: the date as written. A time is dropped, and a time zone is dropped without converting. A quarter
-    (2014Q2) is its first day."""
-    t = pd.Timestamp(_quarter_start(d) if isinstance(d, str) else d)
+    (2014Q2) is the day it begins, and a whole number of 8 digits that is a date (20240401) is that date."""
+    t = quarter_day(d) if isinstance(d, str) else _number_day(d)
+    if t is None:
+        t = pd.Timestamp(d)
     if t is pd.NaT:
         raise ValueError("not a day: %r" % (d,))
     if t.tzinfo is not None:
         t = t.tz_localize(None)
     return t.normalize()
+
+
+def _number_days(s, errors):
+    """A number column in which every value is a whole number of 8 digits (20240401; 20240401.0 beside empty cells)
+    read as those days, None for any other column. A number that is no date is refused or becomes empty: see read_days."""
+    if s.dtype == object:                                # numbers beside None, or decimal.Decimal, from a database
+        number = pd.api.types.infer_dtype(s, skipna=True) in ("integer", "floating", "mixed-integer-float", "decimal")
+    else:
+        number = _cls(s) == "number"
+    full = s.notna().to_numpy(dtype=bool)
+    if not number or not full.any():
+        return None
+    x = s[full].to_numpy(dtype="float64", na_value=np.nan)
+    if not ((x >= 10000101) & (x <= 99991231)).all() or (x != np.floor(x)).any():
+        return None
+    each, at = np.unique(x, return_inverse=True)
+    days = [_number_day(d) for d in each]
+    if errors == "raise" and None in days:
+        raise ValueError("not a day: %d" % each[days.index(None)])
+    days = pd.to_datetime(pd.Series(days + [None]), errors=errors).to_numpy()       # the last one for the empty cells
+    row = np.full(len(s), len(each))
+    row[full] = at
+    return pd.Series(days[row], index=s.index, name=s.name)
+
+
+def _read_quarters(s, errors):
+    """A text column with each quarter in it (2014Q2) read as the day it begins, the other texts as they are. Only
+    texts as short as a quarter are looked at, and each different one once. A column whose first value is no quarter
+    is left as it is: pandas reads such a column by the form of that first value, and a quarter further down is
+    then no date, as it was until 0.7.0."""
+    if not R.is_text(s) or (s.dtype == object and pd.api.types.infer_dtype(s, skipna=True) not in ("string", "mixed", "mixed-integer")):
+        return s
+    first = s.first_valid_index()
+    first = None if first is None else s.loc[first] if s.index.is_unique else s.dropna().iloc[0]
+    if not isinstance(first, str):
+        return s
+    try:
+        if quarter_day(first) is None:
+            return s
+    except ValueError:                                   # 2016Q5 comes first: a quarter in form, each text is read
+        pass
+    size = s.str.len().to_numpy(dtype="float64", na_value=np.nan)
+    days = {}
+    for x in s[(size >= 4) & (size <= 7)].unique():
+        if isinstance(x, str):
+            try:
+                day = quarter_day(x)
+            except ValueError:                           # 2016Q5
+                if errors == "raise":
+                    raise
+                day = pd.NaT
+            if day is not None:
+                days[x] = day
+    return s.map(lambda x: days.get(x, x) if isinstance(x, str) else x) if days else s
+
+
+def read_days(s, errors="raise"):
+    """A column read as dates, for --split-by and for a batch whose rules hold the column as a date: whole-number days
+    (20240401) and quarters (2014Q2) are read here, all else by pandas. A value that is no date is refused, or with
+    errors="coerce" becomes empty."""
+    days = _number_days(s, errors)
+    return pd.to_datetime(_read_quarters(s, errors), errors=errors) if days is None else days
 
 
 def _mixed(s):
@@ -292,20 +399,24 @@ class Gate:
 
     # ---- learning ----
     @classmethod
-    def fit(cls, history, refs=None, skip=(), kinds=None, add=(), min_hold=None, **kw):
+    def fit(cls, history, refs=None, skip=(), kinds=None, add=(), min_hold=None, *, drift_warn=3.0,
+            drift_block=8.0):
         """history: list of (day, DataFrame) or of DataFrames, one per past batch, oldest first. At least 5 batches with
         rows (empty ones are left out, with a warning); 30 or more, covering the seasons you will check, is better.
-        A day may carry a time or a time zone: only the date as written counts.
+        A day may carry a time or a time zone: only the date as written counts. 20240401 is 1 April 2024.
         refs:  {name: set of valid keys} for reference tables (optional).
         skip:  rule kinds to leave out, from batchgate.rules.KINDS (e.g. skip=["order"]), and default checks to
-               leave out (skip=["resend_hash", "completeness_all"]).
+               leave out (skip=["presence", "resend_hash", "completeness_all"]).
         kinds: {column: "numeric" | "code" | "other"} to overrule how a column is read, e.g. a whole-number
                quantity column that should take part in sums: kinds={"qty": "numeric"}.
-        drift_block=None blocks on rules only (drift is still reported).
-        add:   experimental checks to switch on: "presence", "unit_signature", "row_count" (see batchgate.added), and
-               experimental rule kinds: "product", "non_negative", "not_after_day" (see batchgate.rules).
+        add:   experimental checks to switch on: "absent_values", "unit_signature", "row_count" (see batchgate.added),
+               and experimental rule kinds: "product", "non_negative", "not_after_day" (see batchgate.rules). A
+               default check named here is on already.
         min_hold: experimental: keep a rule that held on at least this share of rows in every past batch, from 0.5 to
-               1 (0.98 when not given)."""
+               1 (0.98 when not given).
+        drift_warn, drift_block: the two limits of the drift score, by name only: above drift_warn a slightly broken
+               rule blocks, above drift_block drift alone does. drift_block=None blocks on rules only (drift is still
+               reported)."""
         if min_hold is not None and not 0.5 <= min_hold <= 1:
             raise ValueError("min_hold must be between 0.5 and 1 (the share of rows a rule held on), got %s" % min_hold)
         hist = [(d, _tidy(df)) for d, df in _batches(history)]
@@ -349,7 +460,8 @@ class Gate:
             drift = DriftLog.fit(hist, all_columns="completeness_all" in add, k=k)
         last = hist[-1][1]
         return cls(rules, drift, ref_names=refs.keys(), schema={c: _cls(last[c]) for c in last.columns}, added=added,
-                   kinds={str(c): str(v) for c, v in k.items()}, fitted=_fitted(hist, min_hold), **kw)
+                   kinds={str(c): str(v) for c, v in k.items()}, fitted=_fitted(hist, min_hold),
+                   drift_warn=drift_warn, drift_block=drift_block)
 
     @staticmethod
     def _learn_rules(hist, refs, skip, kinds, new_kinds, min_hold):
@@ -365,8 +477,9 @@ class Gate:
         added = {}
         if "completeness_all" in add:
             added["completeness_all"] = {}
-        if "presence" in add:
-            added["presence"] = A.fit_presence(hist, [c for c, v in k.items() if v == "code"])
+        if "presence" in add or "absent_values" in add:
+            held = zip(("presence", "absent_values"), A.fit_values(hist, [c for c, v in k.items() if v == "code"]))
+            added.update((name, st) for name, st in held if name in add)
         if "unit_signature" in add:
             nums = [c for c, v in k.items() if v == "numeric"]
             groups = [c for c, v in k.items() if v == "code" and 2 <= pool[c].nunique() <= A.MAX_GROUP_VALUES]
@@ -402,6 +515,24 @@ class Gate:
         self.rules = [r for i, r in enumerate(self.rules, 1) if i not in numbers]
         return gone
 
+    def drop_value(self, column, value):
+        """Let one value go: presence and absent_values no longer hold it. value: in any spelling (117, 117.0 or
+        "117"). Returns "column=value" as the rules file spells it."""
+        checks = [n for n in ("presence", "absent_values") if n in self.added]
+        text = "%s=%s" % (column, R.norm_key(value))
+        if not checks:
+            raise ValueError("cannot let %s go: the rules file holds no values (it has no presence check)" % text)
+        found = False
+        for name in checks:
+            st = self.added[name]
+            for part in ("watch", "always", "usual"):
+                kept = [x for x in st.get(part, ()) if (x[0], x[1]) != (column, R.norm_key(value))]
+                if len(kept) < len(st.get(part, ())):
+                    st[part], found = kept, True
+        if not found:
+            raise ValueError("%s is not a value that %s holds" % (text, " or ".join(checks)))
+        return text
+
     # ---- checking ----
     def _prepare(self, df):
         """Bring the batch's columns to the types they had in history (a CSV gives dates and sometimes numbers as
@@ -415,7 +546,7 @@ class Gate:
                 s = df[c] = s.astype(object)
             have, conv = _cls(s), None
             if want == "time" and have != "time":
-                conv, what = pd.to_datetime(s, errors="coerce"), "dates"
+                conv, what = read_days(s, errors="coerce"), "dates"
             elif want == "number" and have != "number":
                 conv, what = pd.to_numeric(s, errors="coerce"), "numbers"
             elif want == "text" and (have == "number" or _mixed(s)):
@@ -494,6 +625,8 @@ class Gate:
         said = []
         if "presence" in self.added:
             said += [("presence", x) for x in A.check_presence(self.added["presence"], df)]
+        if "absent_values" in self.added:
+            said += [("absent_values", x) for x in A.check_absent_values(self.added["absent_values"], df)]
         if "unit_signature" in self.added:
             said += [("unit_signature", x) for x in A.check_unit(self.added["unit_signature"], df)]
         if "resend_hash" in self.added:
@@ -504,8 +637,9 @@ class Gate:
         return [Break(t, r, h, lv, source, style == "floor") for source, (t, r, h, lv, style) in said]
 
     def _notes(self, df, day, absent):
-        """Said about the batch, never blocking: columns history did not have, columns of history it lacks, infinite
-        values, more rows than any past batch, rules that are old. absent: the rules reported as "(column missing)"."""
+        """Said about the batch, never blocking: columns history did not have, columns of history it lacks, resend_hash
+        that did not run, infinite values, more rows than any past batch, rules that are old. absent: the rules
+        reported as "(column missing)"."""
         out = []
         new = [c for c in df.columns if c not in self.schema] if self.schema else []
         if new:
@@ -515,6 +649,10 @@ class Gate:
         if lost:
             out.append(Break("columns of history not in the batch: %s" % ", ".join(map(str, lost)), 0.0, 0.0, "note",
                              "batch"))
+        unhashed = [c for c in self.added.get("resend_hash", {}).get("cols", ()) if c not in df.columns]
+        if unhashed:
+            out.append(Break("resend_hash did not run: the batch lacks %s" % ", ".join(map(str, unhashed)), 0.0, 0.0,
+                             "note", "batch"))
         nums = [c for c in df.columns if pd.api.types.is_float_dtype(df[c])]
         if nums and len(df):
             inf = np.column_stack([np.isinf(df[c].to_numpy(dtype="float64", na_value=np.nan)) for c in nums])
