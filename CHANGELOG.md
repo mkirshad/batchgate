@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 (unreleased)
+## 1.0.0 (2026-12-31)
 
 The stable version. The code is that of 0.8.0: no check, no verdict, no command and no file changed.
 
@@ -10,8 +10,9 @@ The stable version. The code is that of 0.8.0: no check, no verdict, no command 
 - The GitHub Action can be pinned as `mkirshad/batchgate@v1`, a tag that moves to the newest 1.x, or by an exact
   tag such as `@v1.0.0`.
 - The package is marked "Production/Stable".
+- The source package no longer holds the test files, which could not run without their data.
 
-## 0.8.0 (unreleased)
+## 0.8.0 (2026-12-31)
 
 The last release before 1.0 that changes anything. What 1.0 promises to keep is written down in
 `docs/stability.md`, and `tests/test_surface.py` holds it.
