@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.0 (unreleased)
+
+The stable version. The code is that of 0.8.0: no check, no verdict, no command and no file changed.
+
+- From this version until 2.0 the rules files, the Python names, the commands, the exit codes, the fields of the
+  reports and the inputs of the GitHub Action stay as they are. `docs/stability.md` has the full text, with what is
+  experimental and what is not promised, and `tests/test_surface.py` holds it.
+- The GitHub Action can be pinned as `mkirshad/batchgate@v1`, a tag that moves to the newest 1.x, or by an exact
+  tag such as `@v1.0.0`.
+- The package is marked "Production/Stable".
+
 ## 0.8.0 (unreleased)
 
 The last release before 1.0 that changes anything. What 1.0 promises to keep is written down in

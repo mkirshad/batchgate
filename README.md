@@ -116,7 +116,7 @@ noted. The log holds no row of the batch, but it does hold column names and the 
 **The GitHub Action.**
 
 ```yaml
-- uses: mkirshad/batchgate@v0.8.0
+- uses: mkirshad/batchgate@v1.0.0
   with:
     file: data/incoming/invoices.csv
     rules: data/rules/invoices.json
@@ -125,7 +125,7 @@ noted. The log holds no row of the batch, but it does hold column names and the 
 ```
 
 The step fails when the batch is blocked or the check could not run, adds the report to the job summary and sets the
-output `verdict` (`pass`, `block` or `error`).
+output `verdict` (`pass`, `block` or `error`). `@v1` in place of `@v1.0.0` follows the newest 1.x.
 
 **A database.** With `pip install "batchgate[sql]"`:
 
@@ -226,9 +226,9 @@ block.
 
 ## Stability
 
-0.8.0 is the last release before 1.0 that changes anything. From 1.0 until 2.0 the rules files, the Python names,
-the commands, the exit codes, the fields of the reports and the inputs of the Action stay as they are; what is
-marked experimental may change. The full text:
+1.0 is the stable version: the code of 0.8.0, the last version that changed anything. Until 2.0 the rules files,
+the Python names, the commands, the exit codes, the fields of the reports and the inputs of the Action stay as they
+are; what is marked experimental may change. The full text:
 [stability](https://github.com/mkirshad/batchgate/blob/main/docs/stability.md).
 
 ## Reporting a problem

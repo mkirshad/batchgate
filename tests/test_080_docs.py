@@ -17,9 +17,7 @@ CITY = "The City of Chicago makes no claims as to the content, accuracy, timelin
 
 
 def test_version_and_changelog():
-    assert batchgate.__version__ == "0.8.0"
-    assert 'version = "0.8.0"' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    log = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    log = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")                # the version itself: tests/test_100.py
     assert log.index("## 0.8.0") < log.index("## 0.7.0")
     entry = " ".join(log.split("## 0.8.0")[1].split("## 0.7.0")[0].split())
     for word in ("presence", "--skip presence", "absent_values", "drop_value", "--value", "--values", "20240401",

@@ -145,6 +145,13 @@ def test_a_gate_says_how_it_read_each_column():
     assert all(isinstance(x, str) for x in g.describe() + g.describe_columns())
 
 
+def test_the_names_that_skip_and_kinds_take_stay():
+    """What `add` takes is experimental and may change; what `skip` and `kinds` take is promised."""
+    assert R.KINDS == ("sum", "reference", "domain", "order", "zero_when", "not_null", "batch_day", "unique",
+                       "no_duplicate_rows", "determines", "constant")
+    assert G.KIND_NAMES == ("numeric", "code", "other")
+
+
 def test_input_that_cannot_be_used_is_a_value_error():
     hist = [(d, batch(d, n=300, seed=i)) for i, d in enumerate(pd.date_range("2024-01-01", periods=10))]
     for wrong in (lambda: Gate.fit(hist[:3], refs=REFS), lambda: Gate.fit(hist, refs=REFS, skip=["no such kind"]),
