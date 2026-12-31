@@ -50,6 +50,7 @@ FEW = 10                                            # fewer past batches than th
 MAX_SMALL = 5                                       # small breaks listed per batch; the rest are counted in one note
 OLD_AFTER = 90                                      # days after which a note says to fit again
 BAD_ROWS = 10000                                    # rows listed by bad_rows unless told otherwise
+PANDAS_1 = int(pd.__version__.split(".")[0]) < 2    # pandas 1.5 reads each text of a date column on its own
 ROW, RULES = "batchgate_row", "batchgate_rules"     # the columns bad_rows puts in front
 LIST_OF = ("history must be a list of DataFrames or of (day, DataFrame) pairs, one per past batch, oldest first")
 
@@ -224,10 +225,10 @@ def _number_days(s, errors):
 
 
 def _read_quarters(s, errors):
-    """A text column with each quarter in it (2014Q2) read as the day it begins, the other texts as they are. Only
+    """A text column with each quarter in it (2014Q2) written as the day it begins, the other texts as they are. Only
     texts as short as a quarter are looked at, and each different one once. A column whose first value is no quarter
-    is left as it is: pandas reads such a column by the form of that first value, and a quarter further down is
-    then no date, as it was until 0.7.0."""
+    is left as it is: pandas 2 and later read such a column by the form of that first value, and a quarter further
+    down is then no date, as it was until 0.7.0. (pandas 1.5 reads each text on its own, the quarter too.)"""
     if not R.is_text(s) or (s.dtype == object and pd.api.types.infer_dtype(s, skipna=True) not in ("string", "mixed", "mixed-integer")):
         return s
     first = s.first_valid_index()
@@ -237,9 +238,9 @@ def _read_quarters(s, errors):
     try:
         if quarter_day(first) is None:
             return s
-    except ValueError:                                   # 2016Q5 comes first: a quarter in form, each text is read
+    except ValueError:                                   # 2016Q5 comes first: a quarter in form, the column is read
         pass
-    size = s.str.len().to_numpy(dtype="float64", na_value=np.nan)
+    size = pd.to_numeric(s.str.len(), errors="coerce").to_numpy(dtype="float64", na_value=np.nan)   # pd.NaT has none
     days = {}
     for x in s[(size >= 4) & (size <= 7)].unique():
         if isinstance(x, str):
@@ -250,8 +251,13 @@ def _read_quarters(s, errors):
                     raise
                 day = pd.NaT
             if day is not None:
-                days[x] = day
-    return s.map(lambda x: days.get(x, x) if isinstance(x, str) else x) if days else s
+                # The day goes in as a text, not as a Timestamp: pandas then reads a number or a time zone beside it
+                # as it did when the quarter itself stood there.
+                days[x] = day if day is pd.NaT else "%04d-%02d-%02d" % (day.year, day.month, day.day)
+    if not days:
+        return s
+    return pd.Series([days.get(x, x) if isinstance(x, str) else x for x in s.to_numpy(dtype=object)],
+                     index=s.index, name=s.name, dtype=object)       # as objects: pandas 1.5 would read the texts here
 
 
 def read_days(s, errors="raise"):
@@ -259,7 +265,15 @@ def read_days(s, errors="raise"):
     (20240401) and quarters (2014Q2) are read here, all else by pandas. A value that is no date is refused, or with
     errors="coerce" becomes empty."""
     days = _number_days(s, errors)
-    return pd.to_datetime(_read_quarters(s, errors), errors=errors) if days is None else days
+    if days is not None:
+        return days
+    read = _read_quarters(s, errors)
+    if read is s or PANDAS_1:
+        return pd.to_datetime(read, errors=errors)
+    # A quarter came first. pandas 2 and later could guess no form from such a text and read each text on its own;
+    # with the quarter written as its day they would guess the form from that day (below an impossible quarter, from
+    # the next text) and refuse a day in another form.
+    return pd.to_datetime(read, errors=errors, format="mixed")
 
 
 def _mixed(s):

@@ -75,10 +75,12 @@ Fixed
 - pandas reads more texts as a quarter than `2014Q2` (` 1Q1`, `1Q-5`), and pandas 3.1 warned for each when it was
   the batch's day. They are read as before, to the same day, without the warning: 405,816 texts were compared with
   0.7.0 on pandas 3.0 and 3.1.
-- A column of quarters (`2014Q2`): `fit` and `audit` with `--split-by` printed a warning of pandas for the whole
-  column, and so did a check of a batch that brings the column as text where the rules hold it as a date. The
-  batches and the verdicts are as before, without the warnings, and no longer rest on a reading pandas will drop.
-  A column of days with a quarter further down is judged as before: the quarter is no date there.
+- A column of quarters (`2014Q2`): on pandas 2 and later, `fit` and `audit` with `--split-by` printed a warning of
+  pandas for the whole column, and so did a check of a batch that brings the column as text where the rules hold it
+  as a date. The batches and the verdicts are as before, without the warnings, and no longer rest on a reading pandas
+  will drop.
+  A column of days with a quarter further down is judged as before: from pandas 2 on the quarter is no date there
+  (pandas 1.5 reads it as one).
 - A line of the drift log's code that could never run is gone (a metric the batch lacks gets no score: a broken
   rule or a note says that the column is lost). No score changes.
 

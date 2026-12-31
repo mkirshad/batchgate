@@ -31,6 +31,7 @@ from test_gate import DAY, REFS, STORES, batch, history
 ROOT = Path(__file__).resolve().parents[1]
 CITY = "The City of Chicago makes no claims as to the content, accuracy, timeliness, or completeness"
 ABSENT = "always-present values absent"
+PANDAS_1 = int(pd.__version__.split(".")[0]) < 2
 
 
 def make():
@@ -320,6 +321,7 @@ def test_a_check_reads_a_quarter_column_itself_and_asks_pandas_for_no_quarter(tm
     b["amount"] += 1.0                                              # not the rows of a past batch
     with warnings.catch_warnings():
         warnings.simplefilter("error")
+        warnings.filterwarnings("ignore", message="np.find_common_type")     # pandas 1.5 of itself, on numpy 1.25+
         v = g.check(b, "2016Q4")
         late = g.check(b.assign(quarter="2016q3"), "2016Q4")
         odd = g.check(b.assign(quarter=["2016Q5"] * 3 + ["2016Q4"] * (len(b) - 3)), "2016Q4")
@@ -348,11 +350,12 @@ def shipped(day, seed, n=400):
 
 
 @pytest.mark.parametrize("kind", [object, "str"])
-def test_a_quarter_among_the_days_of_a_date_column_is_no_date_as_until_0_7_0(kind):
-    """The rules hold `ship` as a date and the batch brings it as text. pandas reads such a column by the form of its
-    first value, so 0.7.0 refused a quarter further down a column of days and read the whole column when a quarter
-    came first. Both verdicts were checked against 0.7.0 from PyPI; reading the first case would turn a block into a
-    pass."""
+def test_a_quarter_among_the_days_of_a_date_column_is_judged_as_until_0_7_0(kind):
+    """The rules hold `ship` as a date and the batch brings it as text. pandas 2 and later read such a column by the
+    form of its first value, so 0.7.0 refused a quarter further down a column of days and read the whole column when
+    a quarter came first. Both verdicts were checked against 0.7.0 from PyPI; reading the first case would turn a
+    block into a pass. pandas 1.5 reads each text on its own, so there the quarter further down is a date, with 0.7.0
+    as with this code."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         g = Gate.fit([(d, shipped(d, i)) for i, d in enumerate(pd.date_range("2024-01-01", periods=12))])
@@ -367,24 +370,140 @@ def test_a_quarter_among_the_days_of_a_date_column_is_no_date_as_until_0_7_0(kin
         v = g.check(down.astype({"ship": kind}), "2024-01-13")
         w = g.check(top.astype({"ship": kind}), "2024-01-13")
     assert not clean.block and not clean.breaks, str(clean)
-    assert v.block and sorted((x.rule, x.level, x.rows) for x in v.breaks) == [
-        ("ship holds dates", "clear", 40), ("ship never empty", "clear", 40)], str(v)
+    if PANDAS_1:
+        assert not v.block and not v.breaks, str(v)                                               # read: 1 April
+    else:
+        assert v.block and sorted((x.rule, x.level, x.rows) for x in v.breaks) == [
+            ("ship holds dates", "clear", 40), ("ship never empty", "clear", 40)], str(v)
     assert [(x.rule, x.level, x.rows) for x in w.breaks] == [("t <= ship", "clear", 40)], str(w)    # read: 1 January
 
 
 @pytest.mark.parametrize("kind", [object, "str"])
 def test_a_column_is_read_as_pandas_reads_it_by_its_first_value(kind):
-    """What `fit --split-by` and a check ask of a text column, compared with plain pandas (the call of 0.7.0) on
-    pandas 3.0 and 3.1: the same days, the same refusal, and no warning."""
+    """What `fit --split-by` and a check ask of a text column, compared with plain pandas (the call of 0.7.0): the
+    same days, the same refusal, and no warning. From pandas 2 on a quarter further down a column of days is no date;
+    pandas 1.5 reads each text on its own, so there it is one."""
     from batchgate.gate import read_days
     top = pd.Series([None, "2024Q2", "2024-02-01 10:00", "2024Q3"], dtype=kind, index=[5, 5, 7, 8])
     down = pd.Series([None, "2024-02-01", "2024Q2"], dtype=kind)
+    odd = pd.Series(["2024-02-01", "2024Q5"], dtype=kind)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")                                      # pandas 3.1 warns for each quarter
+        plain = [str(x) for x in pd.to_datetime(down, errors="coerce")]
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert [str(x) for x in read_days(top)] == ["NaT", "2024-04-01 00:00:00", "2024-02-01 10:00:00", "2024-07-01 00:00:00"]
-        assert [str(x) for x in read_days(down, errors="coerce")] == ["NaT", "2024-02-01 00:00:00", "NaT"]
+        assert [str(x) for x in read_days(down, errors="coerce")] == plain
+        assert plain == ["NaT", "2024-02-01 00:00:00", "2024-04-01 00:00:00" if PANDAS_1 else "NaT"]
+        if PANDAS_1:
+            assert [str(x) for x in read_days(down)] == plain
+        else:
+            with pytest.raises(ValueError):
+                read_days(down)
+        assert [str(x) for x in read_days(odd, errors="coerce")] == ["2024-02-01 00:00:00", "NaT"]
         with pytest.raises(ValueError):
-            read_days(down)
+            read_days(odd)
+
+
+ODD_FIRST = {       # a text column that begins with a quarter: the values, and the days plain pandas reads from them
+    "an impossible quarter, then days written 20240101": (["2016Q5", "20240101", "20240102"], [None, "01", "02"]),
+    "an impossible quarter, then days in two forms": (["2016Q5", "2024-01-15 00:00:00", "2024-01-16", "17 Jan 2024"],
+                                                      [None, "15", "16", "17"]),
+    "an empty cell of pandas' own kinds": (["2024Q1", pd.NaT, "2024-01-16", pd.NA, None], ["01", None, "16", None, None]),
+}
+
+
+@pytest.mark.parametrize("name", sorted(ODD_FIRST))
+def test_the_days_below_an_odd_first_value_are_read_as_plain_pandas_reads_them(name):
+    """Found on pandas 1.5 and 3 before 0.8.0 was out. An impossible quarter in the first row is no date; the rows
+    below it are read as plain pandas (the call of 0.7.0) reads them, each text on its own. Before the fix pandas 1.5
+    took days written 20240101 for time spans and emptied the column, pandas 2 and 3 guessed the form from the second
+    row and refused a day in another form, and pandas 1.5 stopped on pd.NaT."""
+    from batchgate.gate import read_days
+    vals, days = ODD_FIRST[name]
+    s = pd.Series(vals, dtype=object)
+    want = ["NaT" if d is None else "2024-01-%s 00:00:00" % d for d in days]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")                      # plain pandas says it could guess no form
+        assert [str(x) for x in pd.to_datetime(s, errors="coerce")] == want
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert [str(x) for x in read_days(s, errors="coerce")] == want
+        if "impossible" in name:
+            with pytest.raises(ValueError):
+                read_days(s)
+        else:
+            assert [str(x) for x in read_days(s)] == want
+
+
+def test_an_impossible_quarter_in_the_first_row_does_not_block_the_days_below_it():
+    """The verdicts of 0.7.0 from PyPI, on pandas 1.5.3 and on pandas 3.1.2, for a batch whose first row holds 2024Q5
+    in a date column: that one row is a slight break, and the batch passes."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        g = Gate.fit([(d, shipped(d, i)) for i, d in enumerate(pd.date_range("2024-01-01", periods=12))])
+    b = shipped("2024-01-13", 50)
+    true = b["ship"]
+    numbers, forms, timed = (true.dt.strftime("%Y%m%d").astype(object), true.dt.strftime("%Y-%m-%d").astype(object),
+                             true.dt.strftime("%Y-%m-%d").astype(object))
+    forms.iloc[200:] = true.iloc[200:].dt.strftime("%d %b %Y")
+    timed.iloc[1] = true.iloc[1].strftime("%Y-%m-%d 00:00:00")
+    for col in (numbers, forms, timed):
+        col.iloc[0] = "2024Q5"
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            v = g.check(b.assign(ship=col), "2024-01-13")
+        assert not v.block and sorted((x.rule, x.level, x.rows) for x in v.breaks) == [
+            ("ship holds dates", "slight", 1), ("ship never empty", "slight", 1)], str(v)
+
+
+BESIDE = {      # what else a column of objects may hold below a first quarter
+    "a number": ["2024-01-15", "2024-01-16", "2024-01-17", 5],
+    "texts with a time zone": ["2024-01-15T00:00:00+05:00", "2024-01-16T00:00:00+05:00"],
+    "a Timestamp with a time zone": ["2024-01-15", pd.Timestamp("2024-01-16", tz="UTC")],
+    "a Timestamp": ["2024-01-15", pd.Timestamp("2024-01-16")],
+}
+
+
+@pytest.mark.parametrize("name", sorted(BESIDE))
+def test_a_number_or_a_time_zone_below_a_first_quarter_is_read_as_plain_pandas_reads_it(name):
+    """Found before 0.8.0 was out. The quarter is handed to pandas as the text of its day, so pandas meets what it met
+    in 0.7.0: a column of texts with a number or a time zone among them, which each pandas reads in its own way (the
+    number as nanoseconds after 1970; the time zones as a column with a zone, as an error, or not at all). As a
+    Timestamp among the texts the quarter changed that reading, and on pandas 1.5 a batch that 0.7.0 blocked passed."""
+    from batchgate.gate import read_days
+    s = pd.Series(["2024Q1"] + BESIDE[name], dtype=object)
+
+    def read(f):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")              # pandas 2 warns of mixed time zones, with 0.7.0 too
+            try:
+                r = f(s)
+            except Exception as e:                       # noqa: BLE001
+                return type(e).__name__
+        return str(r.dtype), [str(x) for x in r][1:]     # a column that pandas leaves unread shows the quarter's day
+
+    assert read(lambda x: read_days(x, errors="coerce")) == read(lambda x: pd.to_datetime(x, errors="coerce"))
+    assert read(read_days) == read(pd.to_datetime)
+    if name == "a number":
+        assert read(read_days)[1] == ["2024-01-15 00:00:00", "2024-01-16 00:00:00", "2024-01-17 00:00:00",
+                                      "1970-01-01 00:00:00.000000005"]
+
+
+def test_a_number_below_a_first_quarter_blocks_as_in_0_7_0():
+    """The verdict of 0.7.0 on pandas 1.5.3, 2.3.3 and 3.1.2: the four numbers are read as moments of 1 January 1970,
+    which are before `t`, and with the quarter's own row that is five rows where the order of the dates is broken."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        g = Gate.fit([(d, shipped(d, i)) for i, d in enumerate(pd.date_range("2024-01-01", periods=12))])
+    b = shipped("2024-01-13", 50)
+    ship = b["ship"].dt.strftime("%Y-%m-%d").astype(object)
+    ship.iloc[0] = "2024Q1"
+    ship.iloc[[50, 150, 250, 350]] = 5
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        v = g.check(b.assign(ship=ship), "2024-01-13")
+    assert v.block and [(x.rule, x.level, x.rows) for x in v.breaks] == [("t <= ship", "clear", 5)], str(v)
 
 
 # ================================================================ fix 12: whole-number days in a column (20240401)
