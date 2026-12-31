@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.0 (unreleased)
+## 0.8.0 (2026-12-31)
 
 The last release before 1.0 that changes anything. What 1.0 promises to keep is written down in
 `docs/stability.md`, and `tests/test_surface.py` holds it.
