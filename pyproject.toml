@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "batchgate"
-version = "0.8.0"
+version = "1.0.0"
 description = "Block bad data batches on broken rules, not on ordinary change"
 readme = "README.md"
 license = "MIT"
@@ -14,7 +14,7 @@ requires-python = ">=3.10"
 dependencies = ["pandas>=1.5", "numpy>=1.23"]
 keywords = ["data quality", "data validation", "data engineering", "data pipelines", "pandas", "anomaly detection"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Topic :: Database",
