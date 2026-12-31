@@ -1,5 +1,91 @@
 # Changelog
 
+## 0.8.0 (unreleased)
+
+The last release before 1.0 that changes anything. What 1.0 promises to keep is written down in
+`docs/stability.md`, and `tests/test_surface.py` holds it.
+
+A rules file of any version keeps the verdicts it gave, but for two things named below: the readings of whole-number
+days, and a value spelled two ways in one batch (which only the experimental `presence` of 0.7.0 looked at).
+The rules file stays format 5. 0.7.0 reads a file that 0.8.0 wrote; it leaves out what it does not know:
+`absent_values`, and the rule for small batches.
+
+**These can change a verdict**
+
+- **A new fit holds `presence`.** A value that had 20 rows or more on most past days (a region, a carrier, a large
+  store) blocks the batch when it is gone or has under a third of its smallest past share of rows. Smaller falls are
+  notes. `--skip presence` (`skip=["presence"]`) gives the fit of 0.7.0. A rules file fitted before 0.8.0 is as it
+  was: it gets `presence` when you fit again.
+- `presence` blocks only in a batch where the value is due 20 rows or more, at its usual share of the rows. In a
+  batch far smaller than the past ones a value has few rows, or none, by chance: the fall is then a note that says
+  `too few rows today to block`. The usual shares are a new key of the rules file. A rules file of 0.7.0 that holds
+  `presence` has none, and keeps the verdicts it gave.
+- While it was experimental, `presence` had a second line: the count of always-present values that are absent
+  today. That line is now a check of its own, `absent_values`, and stays experimental (`--add absent_values`). On
+  made-up data whose values have only a few rows a day it blocked clean batches (36 of 3,000; in the worst history
+  7 of 100): a value that was in every past batch by luck misses a day by luck. On five real data sets it added no
+  false block. `--add presence` is still accepted and adds nothing; for both lines, add `absent_values`. A rules
+  file of 0.7.0 that holds `presence` keeps both lines.
+- A day given as a whole number of 8 digits that is a date (`20240401`, also as `20240401.0`) is read as that date.
+  Until now it was read as 1 January 1970, without a word: rules that compare a date with the batch's day then broke
+  on every row. Every other number is read as before.
+- A column of whole-number days is read as those days. `fit --split-by` and `audit --split-by` read it as moments of
+  one day in 1970 until now, found one batch and refused. A check read a batch's column the same way where the rules
+  hold that column as a date, so a rule about the batch's day broke on every row. A number of 8 digits that is no
+  date (`20240431`) is refused by `fit` and counted as "holds dates" by a check. `audit` hands each day to the check
+  with the numbers as a nightly file brings them.
+
+Added
+- `batchgate drop rules.json --value store=117` and `Gate.drop_value("store", 117)` let one value go from
+  `presence` (and from `absent_values`) without a new fit, for a store that has closed. `--value` may be repeated
+  and may stand beside rule numbers; if one of them cannot be dropped, nothing is.
+- `batchgate show rules.json` says in a last line how many values `presence` holds, and
+  `batchgate show rules.json --values` lists them, column by column.
+- A note that never blocks: `resend_hash did not run: the batch lacks a, b`, when the batch lacks a column that check
+  reads. Until now the check was silent then, and a batch sent again passed it unseen. Rules files of 0.3.1 and later
+  give the note too.
+- The GitHub Action takes `log`, the `.jsonl` file of `--log`.
+- `docs/reference.md` (every command, option and field), `docs/results.md` (every measurement) and
+  `docs/stability.md`. The README is shorter and points to them. `examples/make_week.py` makes a week of nightly
+  files, some of them faulty.
+
+Changed
+- `Gate.fit` takes the two drift limits by name: `drift_warn=3.0, drift_block=8.0`. It took them before too, through
+  `**kw`; any other name was an error then and is one now.
+- A report that cannot be written after the verdict (`--report` into a folder that is gone, a full disk): the exit
+  code is 2 as before, and the check's line in the `--log` file now agrees with it. It is an error line that says
+  `the report could not be written: ...` and names the verdict that was reached in a new field, `reached` (`pass` or
+  `block`). In 0.7.0 that line held the verdict, as if the check had gone well. The line is now written after the
+  reports.
+- The line of a check that could not run holds the batch's day (`day`), when `--day` was given and can be read.
+  `batchgate log` shows it.
+- The line `always-present values absent: 1 of 49 (...)` said `2.04% of rows`. It is a share of values and says so,
+  in the verdict and in the Markdown report. The fields of the JSON report are as they were.
+
+Fixed
+- `presence` counted a value that is spelled two ways in one batch (`N` and `N `, `7` and `"7"`) by the last spelling
+  it met, and could take a value for gone that was there. The spellings are counted together, in a fit and in a check.
+- A value that the terminal cannot show (an Urdu name on a Windows terminal in cp1252) stopped `check` with exit code
+  2 after the verdict was reached, and stopped `show`. It is printed escaped (`\u0634`), and the exit code is the
+  verdict's.
+- A batch with rows and no columns stopped with an error of numpy on pandas 3.0. It is blocked, as on pandas 3.1:
+  every rule that reads a column says `(column missing)`.
+- A rules file written before 0.6.0 stopped with a `TypeError` on a nullable number column (`Float64`) that holds
+  infinite values. It is judged as a plain number column with the same values.
+- pandas reads more texts as a quarter than `2014Q2` (` 1Q1`, `1Q-5`), and pandas 3.1 warned for each when it was
+  the batch's day. They are read as before, to the same day, without the warning: 405,816 texts were compared with
+  0.7.0 on pandas 3.0 and 3.1.
+- A column of quarters (`2014Q2`): on pandas 2 and later, `fit` and `audit` with `--split-by` printed a warning of
+  pandas for the whole column, and so did a check of a batch that brings the column as text where the rules hold it
+  as a date. The batches and the verdicts are as before, without the warnings, and no longer rest on a reading pandas
+  will drop.
+  A column of days with a quarter further down is judged as before: from pandas 2 on the quarter is no date there
+  (pandas 1.5 reads it as one).
+- A line of the drift log's code that could never run is gone (a metric the batch lacks gets no score: a broken
+  rule or a note says that the column is lost). No score changes.
+
+Checked on GitHub now also on Python 3.11 and on pandas 3.0 (until now pandas 3 meant the newest).
+
 ## 0.7.0 (2026-12-27)
 
 No verdict changes: the same batches are blocked and passed, for the same reasons, with a rules file of any version. A
@@ -31,6 +117,12 @@ Measured
   `non_negative` and `audit` had nothing left to show, `not_after_day` learned no rule, and the data holds no
   `product`. All parts stay experimental in 0.7.0; the README has every number.
 - No check and no fit stopped with an error.
+
+> This site provides applications using data that has been modified for use from its original source,
+> www.cityofchicago.org, the official website of the City of Chicago. The City of Chicago makes no claims as to the
+> content, accuracy, timeliness, or completeness of any of the data provided at this site. The data provided at this
+> site is subject to change at any time. It is understood that the data provided at this site is being used at one’s
+> own risk.
 
 ## 0.6.0 (2026-12-25)
 

@@ -34,14 +34,19 @@ def metrics(df, cols, extra=(), finite=True):
         if c in df.columns:
             m[c + ".complete"] = float(df[c].notna().mean()) if len(df) else 0.0
     for c in cols:
-        if c not in df.columns:                      # a lost column shows up as missing metrics
+        if c not in df.columns:                      # a lost column has no metrics, and so no z
             continue
         s = df[c]
         m[c + ".complete"] = float(s.notna().mean())
         m[c + ".distinct"] = float(s.nunique())
         if pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s):
-            if finite and pd.api.types.is_float_dtype(s):
-                s = s[~np.isinf(s.to_numpy(dtype="float64", na_value=np.nan))]
+            if pd.api.types.is_float_dtype(s):
+                x = s.to_numpy(dtype="float64", na_value=np.nan)
+                inf = np.isinf(x)
+                if finite:
+                    s = s[~inf]
+                elif inf.any():                      # read as a plain column: a nullable one stops here
+                    s = pd.Series(x)
             m[c + ".mean"] = float(s.mean()) if s.notna().any() else 0.0
             m[c + ".sd"] = float(s.std()) if s.notna().sum() > 1 else 0.0
     return m
@@ -87,8 +92,8 @@ class DriftLog:
 
     def zscores(self, df):
         today = pd.Series(metrics(df, self.cols, self.extra, finite=self.form != 1))
-        z = ((today - self.mu) / self.sd).abs().replace([np.inf], np.nan).fillna(0)
-        z = z.reindex(self.mu.index).fillna(1e6)          # a metric missing from the batch = an anomaly
+        # a metric the batch lacks gives no z: a broken rule, or a note about the batch, says that its column is lost
+        z = ((today - self.mu) / self.sd).abs().replace([np.inf], np.nan).fillna(0).reindex(self.mu.index)
         if self.form == 1:
             return z
         if len(df) > self.mu["rows"]:                     # growth is not a fault

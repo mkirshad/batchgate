@@ -216,7 +216,7 @@ def test_cli_info_shows_versions_and_counts_but_no_names_or_values(gate, tmp_pat
     gate.save(rules)
     assert main(["info", rules]) == 0
     out = capsys.readouterr().out
-    assert "%d rules" % len(gate.rules) in out and "checks stored: completeness_all, resend_hash" in out
+    assert "%d rules" % len(gate.rules) in out and "checks stored: completeness_all, presence, resend_hash" in out
     import re
     for name in batch(DAY).columns:                       # a column name as a whole word must not appear
         assert not re.search(r"(?<![A-Za-z_])%s(?![A-Za-z_])" % re.escape(name), out), name

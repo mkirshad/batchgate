@@ -454,6 +454,7 @@ def rated(day, seed, rate=0.175, n=2000):
 
 
 def rated_gate(rate=0.175, **kw):
+    kw["skip"] = list(kw.get("skip", ())) + ["presence"]           # since 0.8.0 a default check; these tests are about a rule
     return Gate.fit([(d, rated(d, i, rate)) for i, d in enumerate(pd.date_range("2024-01-01", periods=30))], refs=REFS, **kw)
 
 

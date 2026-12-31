@@ -32,6 +32,10 @@ inputs:
     description: Where to write the JSON report; a Markdown report is written beside it (.md) and added to the job summary.
     required: false
     default: batchgate-report.json
+  log:
+    description: A .jsonl file that gets one line per check (see `batchgate log`); the workflow keeps it between runs.
+    required: false
+    default: ""
   python-version:
     description: The Python to install batchgate into.
     required: false
@@ -66,6 +70,7 @@ runs:
         BG_REFS: ${{ inputs.refs }}
         BG_RULES_ONLY: ${{ inputs.rules-only }}
         BG_REPORT: ${{ inputs.report }}
+        BG_LOG: ${{ inputs.log }}
       run: |
         json="${BG_REPORT%.*}.json"
         md="${BG_REPORT%.*}.md"
@@ -73,6 +78,7 @@ runs:
         if [ -n "$BG_DAY" ]; then args+=(--day "$BG_DAY"); fi
         if [ -n "$BG_PREVIOUS" ]; then args+=(--previous "$BG_PREVIOUS"); fi
         if [ "$BG_RULES_ONLY" = "true" ]; then args+=(--rules-only); fi
+        if [ -n "$BG_LOG" ]; then args+=(--log "$BG_LOG"); fi
         while IFS= read -r ref; do
           ref="${ref#"${ref%%[![:space:]]*}"}"
           ref="${ref%"${ref##*[![:space:]]}"}"

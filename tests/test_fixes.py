@@ -273,7 +273,8 @@ def test_sums_that_differ_by_group_are_learned_for_each_group():
 # ---------------------------------------------------------------- notes and warnings: said, never blocking
 
 def test_new_columns_and_infinite_values_are_noted_and_never_block(gate, good):
-    assert not notes(gate.check(good, DAY, REFS))                           # nothing to say about a clean batch
+    quiet = [n for n in notes(gate.check(good, DAY, REFS)) if n.source != "presence"]
+    assert not quiet                                                        # nothing to say about a clean batch
     v = gate.check(good.assign(new_col="x", other=1.5), DAY, REFS)
     said = [n for n in notes(v) if n.source == "batch"]
     assert not v.block and len(said) == 1 and "new_col" in said[0].rule and "other" in said[0].rule
